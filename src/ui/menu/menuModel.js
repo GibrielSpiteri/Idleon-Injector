@@ -40,7 +40,17 @@ export const WORLDS = [
         label: "World 1",
         name: "Blunder Hills",
         folder: "world-1",
-        systems: ["Stamps", "Anvil", "Forge", "Statues", "Star Signs", "Pets", "Bribes", "Ore Munchers"],
+        systems: [
+            "Stamps",
+            "Resource Fund",
+            "Anvil",
+            "Forge",
+            "Statues",
+            "Star Signs",
+            "Pets",
+            "Bribes",
+            "Ore Munchers",
+        ],
     },
     {
         id: 2,
