@@ -274,7 +274,7 @@ export async function findWebGameUrl(fetchText = async (url) => (await fetchFres
     throw new Error(`No Play link found on ${SITE}: the site changed, so the watcher can't find the game's code.`);
 }
 
-async function loadGame(source) {
+export async function loadGame(source) {
     if (!/^https?:/.test(source)) {
         const text = fs.readFileSync(source, "utf8");
         return { text, meta: { source: path.basename(source), version: gameVersion(text), sha256: sha256(text) } };
