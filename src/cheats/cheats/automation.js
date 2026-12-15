@@ -39,6 +39,10 @@ defineCheat({
         { name: "sneaking", message: "buy switched-on Ninja Knowledge upgrades with jade coins" },
         { name: "summoning", message: "buy switched-on summoning board upgrades with essence" },
         {
+            name: "summonplay",
+            message: "play the summoning battle you pick: start it, place units, open the chest",
+        },
+        {
             name: "fountain",
             message: "claim the W5 Fountain's full coin stacks and buy switched-on Fountain upgrades with coins",
         },
@@ -87,6 +91,16 @@ defineCheat({
         gamingAutoDig: {
             default: true,
             description: "Automation: while Gaming is open, dig once the shovel is ready.",
+        },
+        summonPlayEndless: {
+            default: false,
+            description:
+                "Automation: Summoning Autoplay, after an Endless win, starts the next Endless wave, and keeps going until a loss.",
+        },
+        summonPlayBleed: {
+            default: true,
+            description:
+                "Automation: Summoning Autoplay first places units only along the top lane, letting enemies hit your base down to 1 HP (half in Gambit, not in Bishop) for up to 60 s, as Seeing Red raises the damage of units placed after, then plays as usual.",
         },
         shops: {
             default: [],

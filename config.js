@@ -20,6 +20,8 @@ exports.cheatConfig = {
         gamingSaving: 10, // Automation: while Gaming saves for an upgrade, the others are bought first while each costs at most this % of the goal's price, then everything saves for it.
         gamingAutoHarvest: true, // Automation: while Gaming is open, harvest a full garden, leaving the plant types locked on the Mutation tab.
         gamingAutoDig: true, // Automation: while Gaming is open, dig once the shovel is ready.
+        summonPlayEndless: false, // Automation: Summoning Autoplay, after an Endless win, starts the next Endless wave, and keeps going until a loss.
+        summonPlayBleed: true, // Automation: Summoning Autoplay first places units only along the top lane, letting enemies hit your base down to 1 HP (half in Gambit, not in Bishop) for up to 60 s, as Seeing Red raises the damage of units placed after, then plays as usual.
         shops: [], // Automation: town shop items to buy, { id: "shop:item", on, stopAt }; stopAt is how many the chest should hold.
         gemshop: [], // Automation: daily and weekly gem shop items to buy with gems, { id: "2_HOUR_LANTERN", on, stopAt }; stopAt is how many per day or week, none means the game's limit.
         orion: [
