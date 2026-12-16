@@ -95,7 +95,12 @@ defineCheat({
         summonPlayEndless: {
             default: false,
             description:
-                "Automation: Summoning Autoplay, after an Endless win, starts the next Endless wave, and keeps going until a loss.",
+                "Automation: Summoning Autoplay keeps playing Endless until you're out of attempts: the next wave after a win, the same one again after a loss.",
+        },
+        summonPlayPlacement: {
+            default: "board",
+            description:
+                'Automation: where Summoning Autoplay places units. "board": every row in turn; "smart": on the enemies, the nearest first; "top" or "bottom": always that row. Gambit always plays "smart".',
         },
         summonPlayBleed: {
             default: true,

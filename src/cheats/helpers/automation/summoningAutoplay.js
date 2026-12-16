@@ -4,13 +4,14 @@
  * opponent.
  *
  * - Pick an opponent on the opponent screen (MenuType2 61); autoplay takes it from the battle screen (MenuType2 59).
- *   After a win it stops on the opponent screen; with cheatConfig.automation.summonPlayEndless on, an Endless win picks
- *   Endless again for the next wave instead, so it keeps going until a loss. (The game shuts the screens to the map
- *   after the Endless reward; autoplay opens the opponents again, as the summon table does.)
+ *   After a win it stops on the opponent screen. With cheatConfig.automation.summonPlayEndless on, Endless goes on
+ *   while there are attempts (the hearts): the next wave after a win, the same one again after a loss. (A start takes
+ *   an attempt and a win gives it back. The game shuts the screens to the map after the Endless reward; autoplay opens
+ *   the opponents again, as the summon table does.)
  * - Battle screen, from the battle state _GenINFO[114]:
  *   -1 idle: presses Start once on arriving from the opponent screen (or on being switched on), while there is an
- *      attempt left (Summon[3][0]; with none Start would open the gem shop). After a loss it does not retry: press
- *      Start yourself to go again, and autoplay plays that fight too.
+ *      attempt left (Summon[3][0]; with none Start would open the gem shop). After a loss it only retries an
+ *      Endless wave that goes on (above): otherwise press Start yourself, and autoplay plays that fight too.
  *   0 fighting: holds the mouse down on the field (hooks/summoningAutoplay.js, through the game's own hold-to-place
  *      check in _event_11: a unit every 8 frames while a card is ready). The game picks the card (the leftmost one
  *      mana pays for); autoplay picks where, from holdSpot below.
@@ -39,6 +40,11 @@
  *   midfield, 0 damage, never move) aren't attackers. With 25 or more enemies on the field it places as in the other
  *   Gambits: units there are held up fighting rather than walking over.
  *
+ * That is "smart" (cheatConfig.automation.summonPlayPlacement). The other placements, outside Gambit, only pick the row:
+ * "board" each row in turn, "top" or "bottom" always that one. The game spawns units by the base wherever the mouse is,
+ * so its x still goes to the enemies the spike reaches from that row; and with the base about to fall, the enemy
+ * nearest it comes first.
+ *
  * Bleeding (cheatConfig.automation.summonPlayBleed): the Seeing Red upgrade (SummonUPG 47) multiplies unit damage by
  * 1 + bonus% x the base HP lost (_GenINFO[124] max less _GenINFO[123] now), and a unit's damage is fixed when it is
  * placed. So each fight first places only along the top edge of the lanes, by the base, letting the enemies below walk
@@ -62,6 +68,7 @@ const BATTLE = 59;
 const ENDLESS = 9;
 const GAMBIT = 10;
 const FIELD_WIDTH = 960;
+const ROWS = 11; // rows of 29 px the battle screen has room for; _GenINFO[144] takes some off the top and bottom
 const SPIKE = 100; // px around the mouse that a card's first unit spikes
 const DANGER_X = 250; // an enemy this close to the base is defended first
 
@@ -136,6 +143,13 @@ function rules(G) {
 const alive = (units) => (units || []).filter((unit) => Number(unit[1]) > 0);
 const at = (unit) => [Number(unit[5]), Number(unit[6])];
 
+/** "board" placement: the middle of the row in turn, a row further with each card played (_GenINFO[164] counts them). */
+function rowInTurn(G) {
+    const [top, bottom] = G[144].map(Number);
+    const rows = Math.max(1, ROWS - top - bottom);
+    return 25 + 29 * (top + (Number(G[164]) % rows)) + 14;
+}
+
 /**
  * Where to hold the mouse this frame, or null to let go. Only while autoplay is on and a fight is running on the
  * battle screen. The y is kept inside the lanes (_GenINFO[144] holds their top and bottom margins), where the game's
@@ -187,6 +201,25 @@ export function holdSpot(s) {
     };
     if (bleeding) return mode === GAMBIT && !enemies.length ? null : inLanes(60, minY);
 
+    // Biggest cluster within spike reach first, then the nearer the base.
+    const score = ([x, y]) => enemies.filter(([ex, ey]) => Math.hypot(ex - x, ey - y) < SPIKE).length * FIELD_WIDTH - x;
+    const byScore = (spots) =>
+        spots
+            .map((spot) => ({ spot, points: score(spot) }))
+            .sort((a, b) => b.points - a.points)
+            .map(({ spot }) => spot);
+
+    // Gambit keeps its own rules: its costs climb with every card, and Bishop punishes units that get across.
+    const placement = mode === GAMBIT ? "smart" : cheatConfig.automation.summonPlayPlacement;
+    if (placement !== "smart") {
+        // The base can't take the enemies about to cross: they come first, wherever units go otherwise.
+        if (threats && hp - threats <= 1) return inLanes(...nearestOf(enemies));
+        const y = placement === "top" ? minY : placement === "bottom" ? maxY : rowInTurn(G);
+        // The mouse's x only moves the spike, so it goes where that hits the most enemies from this row.
+        const [x] = byScore(enemies.map(([ex]) => [ex, y]))[0] ?? [60];
+        return inLanes(x, y);
+    }
+
     if (!enemies.length) return mode === GAMBIT ? null : inLanes(60, (minY + maxY) / 2);
     if (bishop && enemies.length < BISHOP_PILE_UP) return meet();
 
@@ -204,9 +237,7 @@ export function holdSpot(s) {
         defending || (mode === ENDLESS && modifier === GLASS_CANNON) || (mode === GAMBIT && modifier === HORSEY);
     if (mustDefend) return inLanes(nearest[0], nearest[1]);
 
-    // The biggest cluster within spike reach, nearer the base first.
-    const score = ([x, y]) => enemies.filter(([ex, ey]) => Math.hypot(ex - x, ey - y) < SPIKE).length * FIELD_WIDTH - x;
-    let ranked = enemies.slice().sort((a, b) => score(b) - score(a));
+    let ranked = byScore(enemies);
     // Fair Play: hurting the opponent hurts your units within 28 px of y of the scorer, so keep lanes apart.
     if (mode === ENDLESS && modifier === FAIR_PLAY) {
         const crowded = ([, y]) => mine.some(([, my]) => Math.abs(my - y) < 30);
@@ -222,11 +253,15 @@ function opponents(s) {
     if (!again || s._UIinventory14On[77] !== 1) return;
     if (attempts() <= 0) {
         note = "Out of attempts for today";
+        again = false;
         return;
     }
-    withMouse(730, 28, () => s._event_5());
+    withMouse(730, 28, () => events(623).prototype._event_5.call(s)); // by its class, so the game update watch sees it
     if (gga.MenuType2 === BATTLE) again = false;
 }
+
+/** Endless only goes on by itself: normal opponents get hard fast, so each one is the player's pick. */
+const goesOn = (s) => Number(s._GenINFO[146]) === ENDLESS && cheatConfig.automation.summonPlayEndless === true;
 
 function battle(s) {
     if (s._UIinventory14On[63] !== 1) return;
@@ -235,7 +270,7 @@ function battle(s) {
         if (state === 2 && lastState === 0) won++;
         if (state === 1 && lastState === 0) {
             lost++;
-            armed = false;
+            armed = goesOn(s);
         }
         lastState = state;
     }
@@ -258,7 +293,7 @@ function battle(s) {
     // The chest takes a click each 0.1 up to 2.8; the reward screen takes one to close.
     if (state > 2 && state < 2.8) withMouse(480, 200, () => s._event_12());
     if (state === 6) {
-        again = Number(s._GenINFO[146]) === ENDLESS && cheatConfig.automation.summonPlayEndless === true;
+        again = goesOn(s);
         withMouse(480, 200, () => s._event_12());
     }
 }

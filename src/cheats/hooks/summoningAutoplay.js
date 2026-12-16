@@ -21,7 +21,6 @@ import { runCheat } from "../core/registration.js";
 import { holdSpot, mouse, onBattleMap, withMouse } from "../helpers/automation/summoningAutoplay.js";
 import { buttonBitmap, hovered } from "../helpers/gameButton.js";
 
-const CLASS = "scripts.ActorEvents_623";
 const SWITCH = { x: 352, y: 52, width: 150, height: 18 };
 const button = { on: null, off: null, armed: false };
 
@@ -38,18 +37,21 @@ defineHook({ id: "w6.summonplay", target: () => behavior, method: "getMouseY" },
 defineHook({ id: "w6.summonplay", target: () => behavior, method: "isMouseDown" }, (base) => mouse?.down ?? base);
 
 // Around: the mouse has to read as held while the game's update runs, so it is set before and put back after.
-defineHook({ id: "w6.summonplay", early: CLASS, method: "_event_11", around: true }, function (callOriginal) {
-    let spot = null;
-    try {
-        spot = holdSpot(this);
-    } catch (error) {
-        console.error("Summoning autoplay:", error); // never stop the game's update over a bad read
+defineHook(
+    { id: "w6.summonplay", early: "scripts.ActorEvents_623", method: "_event_11", around: true },
+    function (callOriginal) {
+        let spot = null;
+        try {
+            spot = holdSpot(this);
+        } catch (error) {
+            console.error("Summoning autoplay:", error); // never stop the game's update over a bad read
+        }
+        if (!spot) return callOriginal();
+        return withMouse(spot[0], spot[1], () => callOriginal(), true);
     }
-    if (!spot) return callOriginal();
-    return withMouse(spot[0], spot[1], () => callOriginal(), true);
-});
+);
 
-defineHook({ id: "w6.summonplay", early: CLASS, method: "_event_13" }, function (base, g) {
+defineHook({ id: "w6.summonplay", early: "scripts.ActorEvents_623", method: "_event_13" }, function (base, g) {
     if (!battleOpen(this)) return base;
     button.on ??= buttonBitmap("AUTOPLAY: ON", SWITCH);
     button.off ??= buttonBitmap("AUTOPLAY: OFF", SWITCH);
@@ -60,12 +62,12 @@ defineHook({ id: "w6.summonplay", early: CLASS, method: "_event_13" }, function 
     return base;
 });
 
-defineHook({ id: "w6.summonplay", early: CLASS, method: "_event_Pressed" }, function (base) {
+defineHook({ id: "w6.summonplay", early: "scripts.ActorEvents_623", method: "_event_Pressed" }, function (base) {
     button.armed = battleOpen(this) && overSwitch();
     return base;
 });
 
-defineHook({ id: "w6.summonplay", early: CLASS, method: "_event_12" }, function (base) {
+defineHook({ id: "w6.summonplay", early: "scripts.ActorEvents_623", method: "_event_12" }, function (base) {
     const armed = button.armed;
     button.armed = false;
     if (!armed || !battleOpen(this) || !overSwitch()) return base;

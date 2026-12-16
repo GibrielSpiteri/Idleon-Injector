@@ -70,6 +70,9 @@ const setFight = ({
     cost = 10,
     bleed = false,
     endless = false,
+    placement = "smart",
+    margins = [0, 0],
+    played = 0,
     attempts = 3,
     menu = 59,
 } = {}) => {
@@ -95,11 +98,16 @@ const setFight = ({
             121: enemies,
             123: hp,
             124: 50,
-            144: [0, 0],
+            144: margins,
+            164: played,
             146: mode,
         }),
     });
-    Object.assign(cheatConfig.automation, { summonPlayBleed: bleed, summonPlayEndless: endless });
+    Object.assign(cheatConfig.automation, {
+        summonPlayBleed: bleed,
+        summonPlayEndless: endless,
+        summonPlayPlacement: placement,
+    });
     cheatState.automation.summonplay = true;
     autoplay.startSummoningAutoplay();
 };
@@ -202,6 +210,66 @@ test("with no attempts left it never presses Start, which would open the gem sho
     assert.equal(autoplay.summoningAutoplayStatus(), "Out of attempts for today");
 });
 
+test("board placement plays every row in turn, whatever the board's size", () => {
+    // The battles' boards: 3 rows in the middle up to all 11.
+    for (const [margins, rows] of [
+        [[4, 4], 3],
+        [[2, 1], 8],
+        [[0, 0], 11],
+    ]) {
+        const [first, last] = [20 + 29 * margins[0], 344 - 29 * margins[1]];
+        const ys = Array.from({ length: rows * 2 }, (_, played) => {
+            setFight({ mode: 0, placement: "board", margins, played, enemies: [unit(700, 170)] });
+            return update()[1];
+        });
+        assert.equal(new Set(ys.slice(0, rows)).size, rows, `${rows} different rows`);
+        assert.deepEqual(ys.slice(rows), ys.slice(0, rows), "then from the first row again");
+        assert.ok(
+            ys.every((y) => y > first && y < last),
+            `${ys} inside ${first} to ${last}`
+        );
+    }
+});
+
+test("top and bottom placement keep to that row, and an empty field still gets units", () => {
+    for (const [placement, y] of [
+        ["top", 79],
+        ["bottom", 314],
+    ]) {
+        for (const enemies of [[], [unit(700, 170)]]) {
+            setFight({ mode: 0, placement, margins: [2, 1], played: 5, enemies });
+            assert.equal(update()[1], y, placement);
+        }
+    }
+});
+
+test("the spike goes to the enemies it reaches from the row", () => {
+    const enemies = [...many(5, 800, 60), unit(500, 300)];
+    setFight({ mode: 0, placement: "top", enemies });
+    assert.deepEqual(update(), [800, 21, true]);
+    setFight({ mode: 0, placement: "bottom", enemies });
+    assert.deepEqual(update(), [500, 343, true]);
+});
+
+test("with the base about to fall, every placement defends the nearest enemy first", () => {
+    for (const placement of ["board", "top", "bottom"]) {
+        const enemies = [...many(5, 800, 60), unit(200, 170)];
+        setFight({ mode: 0, placement, hp: 1, enemies });
+        assert.deepEqual(update(), [200, 170, true], placement);
+        setFight({ mode: 0, placement, hp: 10, enemies });
+        assert.notDeepEqual(update(), [200, 170, true], `${placement} with HP left`);
+        setFight({ mode: 0, placement, hp: 10, bleed: true, enemies });
+        assert.equal(update()[1], 21, "bleeding first");
+        ui._GenINFO[123] = 1;
+        assert.deepEqual(update(), [200, 170, true], "and defending once it's down to 1 HP");
+    }
+});
+
+test("Gambit plays its own way whatever the placement", () => {
+    setFight({ placement: "bottom", enemies: [unit(700, 100)] });
+    assert.deepEqual(update(), [700, 100, true]);
+});
+
 test("after an Endless win it picks Endless again only with Keep playing Endless on", () => {
     for (const endless of [false, true]) {
         setFight({ state: 6, mode: 9, endless });
@@ -211,6 +279,35 @@ test("after an Endless win it picks Endless again only with Keep playing Endless
         autoplay.runSummoningAutoplay();
         assert.deepEqual(clicks.slice(1), endless ? [["pick", 730, 28]] : []);
     }
+});
+
+test("a lost Endless wave is played again until no attempts are left, a lost normal battle isn't", () => {
+    const lose = (mode, attempts) => {
+        setFight({ state: 0, mode, endless: true, attempts });
+        autoplay.runSummoningAutoplay();
+        ui._GenINFO[114] = 1;
+        autoplay.runSummoningAutoplay();
+        ui._GenINFO[114] = -1;
+        autoplay.runSummoningAutoplay();
+        return clicks;
+    };
+    assert.deepEqual(lose(9, 2), [["click", 427, 32]], "Endless: Start again");
+    assert.deepEqual(lose(9, 0), [], "no attempts left");
+    assert.deepEqual(lose(0, 2), [], "a normal opponent waits for the player");
+});
+
+test("out of attempts after an Endless win, the opponent screen isn't opened again", (t) => {
+    setFight({ state: 6, mode: 9, endless: true, attempts: 0 });
+    autoplay.runSummoningAutoplay();
+    gga.MenuType2 = 61;
+    autoplay.runSummoningAutoplay();
+    gga.MenuType2 = 0;
+    const start = Date.now();
+    t.mock.method(Date, "now", () => start);
+    autoplay.runSummoningAutoplay();
+    Date.now.mock.mockImplementation(() => start + 2000);
+    autoplay.runSummoningAutoplay();
+    assert.equal(gga.MenuType2, 0);
 });
 
 test("the AUTOPLAY switch shows the state, and a press and release on it toggles", () => {
