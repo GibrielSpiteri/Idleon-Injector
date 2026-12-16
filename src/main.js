@@ -19,7 +19,7 @@ const { setupApiRoutes } = require("./modules/server/apiRoutes");
 const { startCliInterface } = require("./modules/cli/cliInterface");
 const { createUpdater } = require("./modules/updateService");
 const { closeWithGame } = require("./modules/shutdown");
-const { createLogger } = require("./modules/utils/logger");
+const { createLogger, LOG_DIR } = require("./modules/utils/logger");
 const { runSelfCheck } = require("./modules/selfCheck");
 const { version } = require("../package.json");
 
@@ -27,6 +27,8 @@ const log = createLogger("Main");
 
 // Node closes the whole program on a failed promise nobody waited for; one failed background task shouldn't.
 process.on("unhandledRejection", (reason) => log.error("Something failed in the background:", reason));
+// A crash outside main's own try stops like a fatal error: the window stays open until Enter, so it can be read.
+process.on("uncaughtException", (error) => handleError(error));
 
 /**
  * InjectCheatUI - Main application entry point
@@ -171,11 +173,14 @@ async function handlePageLoad(gameContext, config, app) {
 
 function handleError(error) {
     log.error("Fatal error:", error);
+    // Without a window to press Enter in (stdin closed), the program ends by itself: still as a failure.
+    process.exitCode = 1;
 
     if (error?.message?.includes("No inspectable targets")) {
         log.info("Hint: Is Steam running? Make sure the game is not already open");
     }
 
+    log.info(`The full log is in ${LOG_DIR}: send that file when you ask for help.`);
     log.info("Press Enter to exit");
     const readline = require("readline").createInterface({
         input: process.stdin,
