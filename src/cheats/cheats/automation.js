@@ -98,14 +98,14 @@ defineCheat({
                 "Automation: Summoning Autoplay keeps playing Endless until you're out of attempts: the next wave after a win, the same one again after a loss.",
         },
         summonPlayPlacement: {
-            default: "board",
+            default: "smart",
             description:
-                'Automation: where Summoning Autoplay places units. "board": every row in turn; "smart": on the enemies, the nearest first; "top" or "bottom": always that row. Gambit always plays "smart".',
+                'Automation: where Summoning Autoplay places units. "smart": on the enemies, the nearest first; "board": every row in turn; "top" or "bottom": always that row. Gambit always plays "smart".',
         },
         summonPlayBleed: {
             default: true,
             description:
-                "Automation: Summoning Autoplay first places units only along the top lane, letting enemies hit your base down to 1 HP (half in Gambit, not in Bishop) for up to 60 s, as Seeing Red raises the damage of units placed after, then plays as usual.",
+                "Automation: Summoning Autoplay first places units only along the top lane, letting enemies hit your base until those near it could bring it to 1 HP (half in Gambit, not in Bishop), for up to 60 s, as Seeing Red raises the damage of units placed after, then plays as usual.",
         },
         shops: {
             default: [],

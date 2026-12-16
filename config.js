@@ -21,8 +21,8 @@ exports.cheatConfig = {
         gamingAutoHarvest: true, // Automation: while Gaming is open, harvest a full garden, leaving the plant types locked on the Mutation tab.
         gamingAutoDig: true, // Automation: while Gaming is open, dig once the shovel is ready.
         summonPlayEndless: false, // Automation: Summoning Autoplay keeps playing Endless until you're out of attempts: the next wave after a win, the same one again after a loss.
-        summonPlayPlacement: "board", // Automation: where Summoning Autoplay places units. "board": every row in turn; "smart": on the enemies, the nearest first; "top" or "bottom": always that row. Gambit always plays "smart".
-        summonPlayBleed: true, // Automation: Summoning Autoplay first places units only along the top lane, letting enemies hit your base down to 1 HP (half in Gambit, not in Bishop) for up to 60 s, as Seeing Red raises the damage of units placed after, then plays as usual.
+        summonPlayPlacement: "smart", // Automation: where Summoning Autoplay places units. "smart": on the enemies, the nearest first; "board": every row in turn; "top" or "bottom": always that row. Gambit always plays "smart".
+        summonPlayBleed: true, // Automation: Summoning Autoplay first places units only along the top lane, letting enemies hit your base until those near it could bring it to 1 HP (half in Gambit, not in Bishop), for up to 60 s, as Seeing Red raises the damage of units placed after, then plays as usual.
         shops: [], // Automation: town shop items to buy, { id: "shop:item", on, stopAt }; stopAt is how many the chest should hold.
         gemshop: [], // Automation: daily and weekly gem shop items to buy with gems, { id: "2_HOUR_LANTERN", on, stopAt }; stopAt is how many per day or week, none means the game's limit.
         orion: [
