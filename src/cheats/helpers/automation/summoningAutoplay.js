@@ -335,12 +335,13 @@ export function runSummoningAutoplay() {
         return;
     }
     // Closed: after the Endless reward the game shuts the screens to the map. With the Endless pick pending, it opens
-    // the opponents again as the summon table does (MenuType2 61), but only with no other menu open (MenuType2 0).
+    // the opponents again as the summon table does (MenuType2 61), but only with no other menu open (both 0; MenuType is
+    // the inventory's, which can't be closed under a fight).
     closedAt ??= Date.now();
     const closedFor = Date.now() - closedAt;
     if (!again) return;
     if (closedFor > GIVE_UP_AFTER) again = false;
-    else if (closedFor > REOPEN_AFTER && gga.MenuType2 === 0) gga.MenuType2 = OPPONENTS;
+    else if (closedFor > REOPEN_AFTER && gga.MenuType === 0 && gga.MenuType2 === 0) gga.MenuType2 = OPPONENTS;
 }
 
 export function summoningAutoplayStatus() {

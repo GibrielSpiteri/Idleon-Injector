@@ -315,6 +315,23 @@ test("out of attempts after an Endless win, the opponent screen isn't opened aga
     assert.equal(gga.MenuType2, 0);
 });
 
+test("after an Endless win the opponents open again, unless the player opened the inventory", (t) => {
+    for (const menu of [0, 3]) {
+        setFight({ state: 6, mode: 9, endless: true });
+        autoplay.runSummoningAutoplay();
+        gga.MenuType = menu;
+        gga.MenuType2 = 0;
+        const start = Date.now();
+        const now = t.mock.method(Date, "now", () => start);
+        autoplay.runSummoningAutoplay();
+        now.mock.mockImplementation(() => start + 2000);
+        autoplay.runSummoningAutoplay();
+        assert.equal(gga.MenuType2, menu === 0 ? 61 : 0);
+        now.mock.restore();
+    }
+    gga.MenuType = 0;
+});
+
 test("the AUTOPLAY switch shows the state, and a press and release on it toggles", () => {
     setFight({ state: -1 });
     cheatState.automation.summonplay = false;
