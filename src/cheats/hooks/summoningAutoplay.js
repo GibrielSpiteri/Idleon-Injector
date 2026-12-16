@@ -68,6 +68,7 @@ defineHook({ id: "w6.summonplay", early: "scripts.ActorEvents_623", method: "_ev
 });
 
 defineHook({ id: "w6.summonplay", early: "scripts.ActorEvents_623", method: "_event_12" }, function (base) {
+    if (mouse) return base; // autoplay's own click: the player may still be holding the switch
     const armed = button.armed;
     button.armed = false;
     if (!armed || !battleOpen(this) || !overSwitch()) return base;

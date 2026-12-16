@@ -354,6 +354,13 @@ test("the AUTOPLAY switch shows the state, and a press and release on it toggles
     ui._event_Pressed();
     ui._event_12();
     assert.equal(cheatState.automation.summonplay, false);
+    ui._event_Pressed();
+    autoplay.withMouse(1, 1, () => ui._event_12());
+    assert.equal(cheatState.automation.summonplay, false, "autoplay's own click isn't the player's release");
+    ui._event_12();
+    assert.equal(cheatState.automation.summonplay, true, "the player's release still counts after it");
+    ui._event_Pressed();
+    ui._event_12();
     gga.MenuType2 = 0;
     assert.deepEqual(draw(), [], "not drawn off the battle screen");
     timers.mock.restore();
