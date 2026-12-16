@@ -103,6 +103,8 @@ let note = null; // why it is waiting, for the status line
 let armed = false; // Start may be pressed: set on opening the battle (from the opponent screen, or the Gambit cavern's), cleared by a press or a loss
 let lastMenu = null; // MenuType2 last tick, to see the battle screen open
 let again = false; // an Endless win was collected: pick Endless again for the next wave
+let turn = 0; // placements so far, for the row in turn
+let lastPlaced = 0; // this hand's placements last frame
 let closedAt = null; // when the screens were seen closed; the game closes them after the Endless reward
 const REOPEN_AFTER = 1500; // ms: the reward's own timers finish first
 const GIVE_UP_AFTER = 6000; // ms closed (something else open, say) before the Endless pick is over
@@ -143,11 +145,17 @@ function rules(G) {
 const alive = (units) => (units || []).filter((unit) => Number(unit[1]) > 0);
 const at = (unit) => [Number(unit[5]), Number(unit[6])];
 
-/** "board" placement: the middle of the row in turn, a row further with each card played (_GenINFO[164] counts them). */
+/**
+ * "board" placement: the middle of the row in turn, a row further with each placement. _GenINFO[164] counts them, but
+ * from 0 again with every new hand, so the turn is kept here.
+ */
 function rowInTurn(G) {
+    const placed = Number(G[164]);
+    if (placed > lastPlaced) turn += placed - lastPlaced;
+    lastPlaced = placed;
     const [top, bottom] = G[144].map(Number);
     const rows = Math.max(1, ROWS - top - bottom);
-    return 25 + 29 * (top + (Number(G[164]) % rows)) + 14;
+    return 25 + 29 * (top + (turn % rows)) + 14;
 }
 
 /**

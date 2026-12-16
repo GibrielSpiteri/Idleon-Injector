@@ -72,7 +72,6 @@ const setFight = ({
     endless = false,
     placement = "smart",
     margins = [0, 0],
-    played = 0,
     attempts = 3,
     menu = 59,
 } = {}) => {
@@ -99,7 +98,6 @@ const setFight = ({
             123: hp,
             124: 50,
             144: margins,
-            164: played,
             146: mode,
         }),
     });
@@ -210,20 +208,27 @@ test("with no attempts left it never presses Start, which would open the gem sho
     assert.equal(autoplay.summoningAutoplayStatus(), "Out of attempts for today");
 });
 
-test("board placement plays every row in turn, whatever the board's size", () => {
-    // The battles' boards: 3 rows in the middle up to all 11.
+test("board placement plays every row in turn, whatever the size of the board and the hand", () => {
+    // The battles' boards: 3 rows in the middle up to all 11. The game counts placements from 0 with every new hand.
     for (const [margins, rows] of [
         [[4, 4], 3],
         [[2, 1], 8],
         [[0, 0], 11],
     ]) {
         const [first, last] = [20 + 29 * margins[0], 344 - 29 * margins[1]];
-        const ys = Array.from({ length: rows * 2 }, (_, played) => {
-            setFight({ mode: 0, placement: "board", margins, played, enemies: [unit(700, 170)] });
-            return update()[1];
-        });
+        setFight({ mode: 0, placement: "board", margins, enemies: [unit(700, 170)] });
+        const ys = [update()[1]];
+        while (ys.length < rows * 2) {
+            for (const placed of [1, 2, 3]) {
+                ui._GenINFO[164] = placed;
+                ys.push(update()[1]);
+                assert.equal(update()[1], ys.at(-1), "stays on the row until a unit is placed");
+            }
+            ui._GenINFO[164] = 0;
+            assert.equal(update()[1], ys.at(-1), "a new hand goes on from there");
+        }
         assert.equal(new Set(ys.slice(0, rows)).size, rows, `${rows} different rows`);
-        assert.deepEqual(ys.slice(rows), ys.slice(0, rows), "then from the first row again");
+        assert.deepEqual(ys.slice(rows, rows * 2), ys.slice(0, rows), "then from the first row again");
         assert.ok(
             ys.every((y) => y > first && y < last),
             `${ys} inside ${first} to ${last}`
@@ -237,7 +242,7 @@ test("top and bottom placement keep to that row, and an empty field still gets u
         ["bottom", 314],
     ]) {
         for (const enemies of [[], [unit(700, 170)]]) {
-            setFight({ mode: 0, placement, margins: [2, 1], played: 5, enemies });
+            setFight({ mode: 0, placement, margins: [2, 1], enemies });
             assert.equal(update()[1], y, placement);
         }
     }
