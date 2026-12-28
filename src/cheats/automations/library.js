@@ -9,11 +9,12 @@
  * The character in play has its max levels in the live SkillLevelsMAX. The others have theirs in their PlayerDATABASE
  * entry, which the game loads as the live copy when that character is played (LoadPlayerInfo) and writes there itself
  * (Tasks unlocks, account-wide books). The cloud save keeps only the character in play's SkillLevelsMAX, so another
- * character's raised books reach the cloud once that character is played; till then this raises them again each start.
+ * character's raised books are noted for it (see otherCharacters.js).
  */
 
-import { defineAutomation } from "../core/automations.js";
+import { defineAutomation, logDone } from "../core/automations.js";
 import { cList, events, gga } from "../core/globals.js";
+import { noteCharacterField } from "../core/otherCharacters.js";
 import { characterInPlay } from "../helpers/wardrobe/perfect.js";
 
 // The Library's class pages: a class's path from its family's first class (the page's getLibraryClassPageIds).
@@ -27,6 +28,7 @@ const classPages = (classId) => {
 };
 
 let status = "";
+let waiting = null; // why no book can be raised now
 
 defineAutomation({
     id: "w3.bookcap",
@@ -38,14 +40,15 @@ defineAutomation({
             active = characterInPlay();
         } catch {
             // Character select: the live values belong to no one yet.
-            status = "Waiting for a character in play";
+            status = waiting = "Waiting for a character in play";
             return;
         }
         const cap = Number(events(345)._customBlock_WorkbenchStuff("maxBookLv", 0, 0));
         if (!(cap > 0)) {
-            status = "No book cap yet";
+            status = waiting = "No book cap yet";
             return;
         }
+        waiting = null;
         const noBook = new Set(Array.from(cList.RANDOlist[16], Number));
         let raised = 0;
         for (const name of gga.GetPlayersUsernames) {
@@ -59,14 +62,20 @@ defineAutomation({
                     // -1 is locked; NaN is a talent this character has no entry for.
                     if (level === -1 || !(level < cap)) continue;
                     player.SkillLevelsMAX[talent] = cap;
+                    noteCharacterField(name, "SkillLevelsMAX");
                     raised++;
                 }
             }
         }
-        status = raised ? `Raised ${raised} book${raised === 1 ? "" : "s"} to ${cap}` : `Every book at ${cap}`;
+        const books = raised === 1 ? "1 book" : `${raised} books`;
+        if (raised) logDone("Raised", books, { to: cap });
+        status = raised ? `Raised ${books} to ${cap}` : `Every book at ${cap}`;
     },
     status: () => status || "Starting",
+    waiting: () => waiting,
+    picks: () => [],
     start() {
         status = "";
+        waiting = null;
     },
 });

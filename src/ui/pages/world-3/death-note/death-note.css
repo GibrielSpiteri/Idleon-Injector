@@ -1,12 +1,106 @@
-/* Death Note: a mob's kills on all characters, as plain text in the fields' column. */
-.dn-mob-row__total {
-    font-family: var(--font-display);
-    font-size: 1rem;
-    font-weight: 600;
+/*
+ * Death Note (PressPage.js): every mob its picture with the skull its kills earned and the kills under its name, and the
+ * pressed one's skull and kills on the right.
+ */
+.dn-page .press-tile__art .monster-picture {
+    width: calc(var(--art-w) * 1px);
+    height: calc(var(--art-h) * 1px);
+    margin: 0;
+}
+.dn-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    font-variant-numeric: tabular-nums;
 }
 
-/* The Celestial Skulls sit in their own short panel over the tabs, a step apart, so the tray speaks only for the kills. */
-.viewport .tabbed-list.dn-skulls {
+/*
+ * A skull is the game's own picture at its own pixel size, in a fixed slot. No skull yet is a quiet empty slot, a dashed
+ * outline, so every mob has its skull's place.
+ */
+.dn-skull {
+    display: inline-flex;
     flex: none;
-    margin-bottom: 12px;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 24px;
+}
+.dn-page .dn-skull__art {
+    width: var(--skull-w);
+    height: var(--skull-h);
+    image-rendering: pixelated;
+}
+.dn-skull__word {
+    font-size: 0.75rem;
+    font-weight: 550;
+    color: var(--c-text-muted);
+}
+.dn-skull.is-none::before {
+    content: "";
+    width: 16px;
+    height: 16px;
+    border: 1.5px dashed var(--c-border-strong);
+    border-radius: 5px;
+    transition: border-color var(--dur-hover) var(--ease-soft);
+}
+.press-tile:hover .dn-skull.is-none::before,
+.pick-in-place__opener:hover .dn-skull.is-none::before,
+.pick-in-place__option:hover .dn-skull.is-none::before {
+    border-color: var(--c-text-faint);
+}
+
+/* ---- The right side: the skull with its pick, then the kills, or the pick in their place ---- */
+.viewport .pick-in-place__opener.dn-skull-opener {
+    padding-left: 10px;
+}
+.dn-skull-opener .pick-in-place__value {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+/* With nothing pressed: the skull for all over the kills for all, their words and controls each on one line. */
+.dn-page .press-values--all .account-setall-row[hidden] {
+    display: none;
+}
+.dn-failed {
+    min-height: 20px;
+}
+.dn-kills {
+    margin-top: 6px;
+}
+
+/* Each character on one line, so twelve fit: the name, then the kills. */
+.viewport .press-side .account-row.dn-player-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    min-height: 40px;
+    padding: 0;
+}
+
+.dn-player-row__now {
+    margin-left: 8px;
+    font-size: 0.8125rem;
+    font-weight: 450;
+    color: var(--c-text-muted);
+}
+
+/* A pick that lowers the kills asks first, in the same place: the question, then the change in soft red, and Cancel. */
+.dn-ask:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 10px 0;
+}
+.dn-ask__question {
+    font-size: 1.0625rem;
+    font-weight: 600;
+    line-height: 1.4rem;
+    color: var(--c-text-main);
+}
+.dn-ask__answers {
+    display: flex;
+    gap: 8px;
 }

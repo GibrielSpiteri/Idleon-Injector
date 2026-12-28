@@ -2,10 +2,10 @@
 // so Pets shows Off once an undo took Pets+ away, without Refresh. Shown again with nothing saved since, it reads nothing.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { importRepo, loadUi, until } from "./known-bugs/index.mjs";
+import { importRepo, loadUi, pressedRow, until } from "./known-bugs/index.mjs";
 import { createFakeApi } from "./page-shots/fake-api.mjs";
 
-const { router } = await createFakeApi();
+const { router, game } = await createFakeApi();
 const { store } = await loadUi(router);
 // Click again places its tooltip on the next frame and on <body>, as in the menu.
 globalThis.requestAnimationFrame = () => {};
@@ -36,12 +36,15 @@ const byClass = (root, name) =>
 store.app.activeTab = VIEWS.PAGES.id;
 startChangeLog(store.app, globalThis.document.createElement("div"));
 const page = (await importRepo("src/ui/pages/world-1/pets/pets.js")).default.component();
-const rows = () => byClass(page, "pet-row");
-const rowOf = (id) => rows().find((row) => Number(row.attributes["data-pet-id"]) === id);
+const petName = (id) =>
+    game.gga.MonsterDefinitionsGET.h[game.gga.CustomLists.h.CompanionDB[id][0]].h.Name.replaceAll("_", " ");
+// A pet, pressed: its tier shows on the right.
+const pet = 0;
+const rowOf = (id) => pressedRow(page, petName(id));
 const stepsOf = (row) => byClass(row, "step-picker__step");
 const tierOf = (id) => text(stepsOf(rowOf(id)).find((step) => step.attributes["aria-checked"] === "true"));
 const press = (button) => button.listeners.click({ preventDefault() {}, stopPropagation() {}, currentTarget: button });
-await until(() => rows().length > 3, "the pets to load");
+await until(() => byClass(page, "press-tile").length > 3 && rowOf(pet), "the pets to load");
 // The view the menu's derivations last saw: the page's run before this one, as they were made first.
 let seen = store.app.activeTab;
 van.derive(() => (seen = store.app.activeTab));
@@ -63,7 +66,6 @@ test("shown again with nothing saved since, the page reads nothing", async () =>
 });
 
 test("Pets+ on, then an undo elsewhere takes it away: reopened, Pets shows Off without Refresh", async () => {
-    const [pet] = rows().map((row) => Number(row.attributes["data-pet-id"]));
     await press(stepsOf(rowOf(pet)).find((step) => text(step) === "Pets+"));
     await until(() => tierOf(pet) === "Pets+", "Pets+ on the page");
 
@@ -86,7 +88,6 @@ test("Pets+ on, then an undo elsewhere takes it away: reopened, Pets shows Off w
 });
 
 test("a save while the page is shown is read on its next showing", async () => {
-    const [pet] = rows().map((row) => Number(row.attributes["data-pet-id"]));
     await saveConfigFile({
         cheatConfig: { w1: { companion: { companions: `${pet}:1` } } },
         startupCheats: ["w1 companion"],
@@ -97,7 +98,6 @@ test("a save while the page is shown is read on its next showing", async () => {
 });
 
 test("a reread that fails on showing says so, and the next showing reads again", async () => {
-    const [pet] = rows().map((row) => Number(row.attributes["data-pet-id"]));
     await away();
     await saveConfigFile({ cheatConfig: { w1: { companion: { companions: `${pet}:0` } } } });
     router.routes.GET.set("/api/config", (req, res) => (reads++, res.status(500).json({ error: "disk gone" })));
@@ -109,4 +109,57 @@ test("a reread that fails on showing says so, and the next showing reads again",
     await back();
     await until(() => tierOf(pet) === "Normal", "the next showing to read again");
     assert.doesNotMatch(text(page), /disk gone/);
+});
+
+// Opened before anyone is logged in, or on the character screen: the page's reason goes by itself once it can read.
+test("a page that couldn't be read tries again while it is shown, and when it is shown again", async (t) => {
+    const { useAccountLoad } = await importRepo("src/ui/components/views/account/accountLoadPolicy.js");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const logged = t.mock.method(console, "error", () => {});
+    const settle = async () => {
+        for (let i = 0; i < 20; i++) {
+            t.mock.timers.tick(0); // VanJS's own timer
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+    };
+    let writing = false;
+    const { run, loading, error } = useAccountLoad({ label: "Test", busy: () => writing });
+    let ready = false;
+    let reads = 0;
+    await run(async () => {
+        reads++;
+        if (!ready) throw new Error("The game isn't ready.");
+    });
+    await settle();
+    for (let i = 0; i < 3; i++) {
+        t.mock.timers.tick(5000);
+        assert.equal(loading.rawVal, false, "the reason stands while it tries");
+        await settle();
+    }
+    assert.equal(reads, 4);
+    assert.equal(error.rawVal, "The game isn't ready.");
+    assert.equal(logged.mock.callCount(), 1, "logged once");
+
+    writing = true;
+    t.mock.timers.tick(5000);
+    await settle();
+    assert.equal(reads, 4, "not while the page writes");
+    writing = false;
+    t.mock.timers.tick(5000);
+    await settle();
+    assert.equal(reads, 5, "the round after the write");
+
+    store.app.activeTab = VIEWS.HISTORY.id;
+    await settle();
+    t.mock.timers.tick(20000);
+    await settle();
+    assert.equal(reads, 5, "not while another page is shown");
+    ready = true;
+    store.app.activeTab = VIEWS.PAGES.id;
+    await settle();
+    assert.equal(reads, 6, "shown again");
+    assert.equal(error.rawVal, null);
+    t.mock.timers.tick(20000);
+    await settle();
+    assert.equal(reads, 6, "read: no more tries");
 });

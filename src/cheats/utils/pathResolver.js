@@ -5,7 +5,8 @@
  * Raw Search paths retain their explicit Haxe wrapper segments.
  */
 
-import { gga } from "../core/globals.js";
+import { gameContext, gga } from "../core/globals.js";
+import { noteCharacterWrite } from "../core/otherCharacters.js";
 
 /**
  * Parses a path string into segments, handling both dot notation and bracket notation.
@@ -119,6 +120,18 @@ export function resolveWatchablePath(path) {
     return { target, prop, original };
 }
 
+const HAXE_KEYS = ["__id__", "hx__closures__"];
+const withoutHaxeKeys = (key, value) => (HAXE_KEYS.includes(key) ? undefined : value);
+/**
+ * A game value as JSON. Haxe numbers the maps it hands to a closure (`__id__`), which is no data: with it, a map written
+ * back (an Undo) isn't known as one (see gameValue), and one the game numbered since looks changed.
+ */
+export const plainJson = (value) => {
+    const text = JSON.stringify(value);
+    // A filter runs once per value: only for what has such a key.
+    return HAXE_KEYS.some((key) => text?.includes(`"${key}"`)) ? JSON.stringify(value, withoutHaxeKeys) : text;
+};
+
 /**
  * Read a game value by dot/bracket path string.
  * @param {string} path - Path like "gga.StampLevel" or "gga.StampLevel[0][3]"
@@ -132,7 +145,7 @@ export function readPath(path) {
     // CDP returnByValue cannot serialize Haxe arrays/objects directly — they come
     // back as {}. JSON round-trip coerces them into plain serializable values.
     try {
-        const value = JSON.parse(JSON.stringify(raw));
+        const value = JSON.parse(plainJson(raw));
         return { value };
     } catch {
         return { value: raw };
@@ -228,6 +241,7 @@ export function deletePath(path) {
     if (resolved.error) return resolved;
     const { target, prop } = resolved;
     if (!delete target[prop]) return { error: `Unable to delete ${path}` };
+    noteCharacterWrite(parsePath(path));
     return { ok: true };
 }
 
@@ -245,8 +259,27 @@ export function writePath(path, value) {
     if (resolved.error) return resolved;
     const { target, prop } = resolved;
     target[prop] = value;
+    noteCharacterWrite(parsePath(path));
     return { ok: true, value: readPath(path).value };
 }
+
+/** A value from JSON as the game keeps it: its maps (`{ h: {...} }`) are of its own class. */
+const gameValue = (value) => {
+    if (value === null || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(gameValue);
+    if (Object.keys(value).length !== 1 || !value.h || typeof value.h !== "object") return value;
+    const map = new gameContext["haxe.ds.StringMap"]();
+    for (const key of Object.keys(value.h)) map.h[key] = gameValue(value.h[key]);
+    return map;
+};
+
+/** Make a list hold what `values` holds, touching only the entries that differ. */
+const fillList = (list, values) => {
+    list.length = Math.min(list.length, values.length);
+    values.forEach((value, i) => {
+        if (i >= list.length || plainJson(list[i]) !== JSON.stringify(value)) list[i] = gameValue(value);
+    });
+};
 
 /**
  * Write many game values by dot/bracket path strings.
@@ -255,9 +288,13 @@ export function writePath(path, value) {
  * are not rolled back if a later entry fails. Each written entry carries `value`, read back
  * in this same call (see writePath); callers verify against it before treating the batch as committed.
  * One exception: an entry without `expect` is written only when every `expect` in the batch holds (#158), and an
- * entry with `together` only when every `together` entry's `expect` holds.
+ * entry with `together` only when every `together` entry's `expect` holds. When one of those can't be written, or the
+ * game keeps another value, the others are put back in this same call: they stand or fall as one.
  *
- * @param {Array<{ path: string, value: any, expect?: any, together?: boolean }>} writes
+ * Two kinds only a restored save copy has: `list` makes the game's own list hold what `value` holds (the list itself
+ * stays: the game may be holding it), and `remove` takes a key out of its map (the answer then has `gone`).
+ *
+ * @param {Array<{ path: string, value?: any, expect?: any, together?: boolean, list?: boolean, remove?: boolean }>} writes
  * @returns {{ ok: boolean, results: Array<{ path: string, ok: boolean, value?: any, error?: string }> } | { error: string }}
  */
 export function writePaths(writes = []) {
@@ -269,9 +306,11 @@ export function writePaths(writes = []) {
     // `expect` is a value the read routes gave, and they give a numeric-key object as an array (normalizeReadValue in
     // routes/game.js): the game's value is read the same way first, so an unchanged one in either shape holds.
     const holds = (value, expect) => {
-        const keys = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value) : [];
+        const isMap = value && typeof value === "object" && !Array.isArray(value);
+        const keys = isMap ? Object.keys(value).filter((key) => !HAXE_KEYS.includes(key)) : [];
         const read = keys.length > 0 && keys.every((key) => /^\d+$/.test(key)) ? Object.assign([], value) : value;
-        return JSON.stringify(read) === JSON.stringify(expect);
+        // A missing value reads as null, as it does in the check's answer (JSON has no undefined).
+        return plainJson(read ?? null) === plainJson(expect ?? null);
     };
     // An entry without `expect` was planned from the same read as the batch's guarded ones (Star Signs: the claims
     // and their points balance, #158), so it is written only when every guard holds, checked before any write.
@@ -288,12 +327,13 @@ export function writePaths(writes = []) {
     const guardsHold = writes.every((entry) => !hasExpect(entry) || guardHolds(entry));
     const togetherHold = writes.every((entry) => !entry?.together || !hasExpect(entry) || guardHolds(entry));
 
+    const olds = []; // each written `together` entry's old value and where it goes, by its place in the batch
     const results = writes.map((entry, index) => {
         const path = entry?.path;
         if (!path || typeof path !== "string") {
             return { path: String(path ?? ""), ok: false, error: `Invalid path at index ${index}` };
         }
-        if (!Object.prototype.hasOwnProperty.call(entry, "value")) {
+        if (!entry.remove && !Object.prototype.hasOwnProperty.call(entry, "value")) {
             return { path, ok: false, error: `Missing value at index ${index}` };
         }
         if (!guardsHold && !hasExpect(entry)) return { path, ok: false, error: "changed since" };
@@ -311,7 +351,18 @@ export function writePaths(writes = []) {
                     return { path, ok: false, error: "changed since" };
                 }
             }
-            target[prop] = entry.value;
+            if (entry.together) olds[index] = { target, prop, old: target[prop], isNew: !(prop in target) };
+            if (entry.remove) {
+                if (Array.isArray(target)) return { path, ok: false, error: "Not a map" };
+                delete target[prop];
+                noteCharacterWrite(parsePath(path));
+                return { path, ok: !(prop in target), gone: !(prop in target) };
+            }
+            if (entry.list) {
+                if (!Array.isArray(target[prop])) return { path, ok: false, error: "Not a list" };
+                fillList(target[prop], entry.value);
+            } else target[prop] = entry.value && typeof entry.value === "object" ? gameValue(entry.value) : entry.value;
+            noteCharacterWrite(parsePath(path));
             const { value } = readPath(path);
             // Keep a non-serializable value from failing the entire CDP response.
             JSON.stringify(value);
@@ -320,6 +371,32 @@ export function writePaths(writes = []) {
             return { path, ok: false, error: error?.message ?? String(error) };
         }
     });
+
+    // ponytail: a kept value is told apart for plain values only; an object reads back as a copy, checked by the caller.
+    const failure = (entry, result) =>
+        !result.ok
+            ? result.error
+            : typeof entry.value !== "object" && !holds(result.value, entry.value)
+              ? "Write mismatch"
+              : null;
+    const at = writes.findIndex((entry, index) => entry?.together && failure(entry, results[index]));
+    if (at >= 0) {
+        const error = failure(writes[at], results[at]);
+        // Last first, so a value written twice ends as it was.
+        for (let index = olds.length - 1; index >= 0; index--) {
+            if (!olds[index]) continue;
+            const { target, prop, old, isNew } = olds[index];
+            try {
+                // One that wasn't there goes again: a list keeps no empty place at its end.
+                if (!isNew) target[prop] = old;
+                else if (Array.isArray(target)) target.length = Math.min(target.length, Number(prop));
+                else delete target[prop];
+            } catch {
+                // The one that failed may refuse its old value too: it still has it.
+            }
+            results[index] = { path: writes[index].path, ok: false, error };
+        }
+    }
 
     return {
         ok: results.every((result) => result.ok),

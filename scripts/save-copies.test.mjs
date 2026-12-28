@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
 const TinyRouter = require("../src/modules/server/tinyRouter");
 const { createGameBridge } = require("../src/modules/game/gameBridge");
 const { setupSaveCopyRoutes } = require("../src/modules/server/routes/saveCopies");
-const { diffSave, listCopies, pickExpired, pruneCopies, writeCopy } = require("../src/modules/saveCopies");
+const { diffSave, listCopies, pickExpired, pruneCopies, whatStayed, writeCopy } = require("../src/modules/saveCopies");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "save-copies-test-"));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -112,6 +112,56 @@ test("a cloud save makes one copy on disk, and nothing more until the next save"
     assert.equal(copy.save.CustomLists, undefined, "nor are its static lists");
 });
 
+test("a copy leaves out the fields Haxe adds to the game's objects, wherever they sit, and keeps text like them", async () => {
+    const { readSave } = await importRepo("src/cheats/core/saveCopy.js");
+    const { Cards, Tasks } = gga;
+    const closures = { 7: () => {} };
+    const text = 'a "__id__":5, text';
+    gga.Cards = { h: { Bat: 3, inner: { __id__: 4 } }, __id__: 12, hx__closures__: closures };
+    gga.Tasks = [
+        { __id__: 1, a: 1 },
+        { hx__closures__: closures, b: 2 },
+        { c: text, __id__: 3, d: NaN },
+    ];
+    try {
+        const { save } = JSON.parse(readSave());
+        assert.deepEqual(save.Cards, { h: { Bat: 3, inner: {} } });
+        assert.deepEqual(save.Tasks, [{ a: 1 }, { b: 2 }, { c: text, d: null }]);
+    } finally {
+        Object.assign(gga, { Cards, Tasks });
+    }
+});
+
+test("a copy stays valid JSON with Haxe's fields side by side at the start, the middle or the end, or alone", async () => {
+    const { readSave } = await importRepo("src/cheats/core/saveCopy.js");
+    const { Cards } = gga;
+    const fields = { __id__: 5, hx__closures__: { 7: () => {} }, a: 1, b: "x", inner: null };
+    // Every order of every choice of those fields; `inner` ends with both markers.
+    const orders = (left) => [
+        [],
+        ...left.flatMap((key) => orders(left.filter((k) => k !== key)).map((o) => [key, ...o])),
+    ];
+    const make = (keys) =>
+        Object.fromEntries(
+            keys.map((key) => [key, key === "inner" ? { c: 2, __id__: 6, hx__closures__: {} } : fields[key]])
+        );
+    const clean = (keys) =>
+        Object.fromEntries(
+            keys
+                .filter((key) => key !== "__id__" && key !== "hx__closures__")
+                .map((key) => [key, key === "inner" ? { c: 2 } : fields[key]])
+        );
+    const shapes = orders(Object.keys(fields));
+    try {
+        gga.Cards = shapes.map(make);
+        assert.deepEqual(JSON.parse(readSave()).save.Cards, shapes.map(clean));
+        gga.Cards = { __id__: 1.5, a: 1 };
+        assert.deepEqual(JSON.parse(readSave()).save.Cards, gga.Cards, "a number Haxe never writes stays whole");
+    } finally {
+        gga.Cards = Cards;
+    }
+});
+
 // Game version 145 saves Daily Gifts and the Resource Fund; the copy keeps them by their game names, as the rest
 // (the cloud save calls DailyGifts "DailyGift").
 test("a copy has the save parts game version 145 added: Daily Gifts, its plushies and the Resource Fund", async () => {
@@ -168,7 +218,8 @@ test("a value the game keeps in another shape while it runs is never restored in
         group.changes.map((c) => [c.path, c.restorable]),
         [
             ["OptionsList[0]", false],
-            ["OptionsList[1]", false],
+            // An empty list is a list: a character without buffs, say.
+            ["OptionsList[1]", true],
             ["OptionsList[2]", true],
         ]
     );
@@ -200,19 +251,21 @@ test("retention: over the size cap the oldest copies go first, the newest always
 test("retention runs on each new copy and deletes the copies it doesn't keep", async () => {
     const app = server();
     const json = JSON.stringify({ character: "Ann", players: [], save: {} });
-    const old = Date.now() - 40 * 24 * 3600e3;
+    // At noon, so the copies a minute apart are from the same day whenever the test runs.
+    const daysAgo = (days) => new Date().setHours(12, 0, 0, 0) - days * 24 * 3600e3;
+    const old = daysAgo(40);
     await writeCopy(app.dir, old, json);
     await writeCopy(app.dir, old + 60e3, json);
-    const yesterday = Date.now() - 2 * 24 * 3600e3;
-    await writeCopy(app.dir, yesterday, json);
-    await writeCopy(app.dir, yesterday - 60e3, json);
+    const twoDaysAgo = daysAgo(2);
+    await writeCopy(app.dir, twoDaysAgo, json);
+    await writeCopy(app.dir, twoDaysAgo - 60e3, json);
     fs.writeFileSync(path.join(app.dir, "notes.txt"), "not a copy");
     assert.equal((await listCopies(app.dir)).length, 4);
     await cloudSave(app);
     const left = await listCopies(app.dir);
     assert.deepEqual(
         left.map((c) => c.time),
-        [left[0].time, yesterday],
+        [left[0].time, twoDaysAgo],
         "the new copy and the newest of two days ago"
     );
     assert.ok(fs.existsSync(path.join(app.dir, "notes.txt")), "other files are left alone");
@@ -257,16 +310,14 @@ test("compare lists every difference by save key and marks the values that are n
     assert.deepEqual(byPath, {
         Money: ["Money", 100, 999, false, true],
         "Cards.h.Bat": ["Cards", 3, 7, false, true],
-        // Only in the save now: a restore can't take it away.
-        "Cards.h.Owl": ["Cards", undefined, 1, false, false],
-        // Only in the copy: a restore would add it, and an undo couldn't take it away.
-        "Cards.h.Frog": ["Cards", 1, undefined, false, false],
-        "Lv0[3]": ["Lv0", undefined, 4, false, false],
-        // Below the top level an array that changed length is put back whole.
-        // A list only at its length now: a shorter one drops entries the game reads, and "Before restore" couldn't
-        // take back a longer one.
-        "StampLevel[0]": ["StampLevel", [1, 2], [1], false, false],
-        "StampLevel[1]": ["StampLevel", [3, 4], [3, 4, 5], false, false],
+        // Only in the save now: taken away again.
+        "Cards.h.Owl": ["Cards", undefined, 1, false, true],
+        // Only in the copy: added again.
+        "Cards.h.Frog": ["Cards", 1, undefined, false, true],
+        // A list that changed its length goes back whole: both saves are from the same game version.
+        Lv0: ["Lv0", [1, 2, 3], [1, 2, 3, 4], false, true],
+        "StampLevel[0]": ["StampLevel", [1, 2], [1], false, true],
+        "StampLevel[1]": ["StampLevel", [3, 4], [3, 4, 5], false, true],
         // Gems were bought since the copy (ServerGemsReceived went up): putting back 50 would lose them.
         GemsOwned: ["GemsOwned", 50, 0, false, false],
         ServerGemsReceived: ["ServerGemsReceived", 500, 900, true, false],
@@ -318,7 +369,15 @@ test("a restore is a fork: a copy before, the values written into the game, a co
     // A second click finds nothing left to put back, and makes no copies.
     const copies = (await listCopies(app.dir)).length;
     res = await restore(app, before.id, ["Cards"]);
-    assert.deepEqual(res.body, { ok: true, results: [], before: null, after: null, afterError: null });
+    assert.deepEqual(res.body, {
+        ok: true,
+        results: [],
+        stayed: [],
+        before: null,
+        after: null,
+        afterError: null,
+        cloudSaved: null,
+    });
     assert.equal((await listCopies(app.dir)).length, copies);
 });
 
@@ -359,6 +418,213 @@ test("Restore all writes everything restorable, the game's own progress too, and
     assert.equal((await listCopies(app.dir))[0].label.what, "all");
 });
 
+// #649: the restore took the item and its balls back, and the game side still held them as given.
+test("a restore that takes an Event Shop item and its gift back lets the item give again, and going back doesn't", async () => {
+    const { readComputed, writePaths } = await importRepo("src/cheats/api/stateAccessors.js");
+    gga.CustomLists.h.NinjaInfo = Object.assign([], { 39: ["Omega_Balls_@_Gives_Omega_Balls", "200"] });
+    gga.Number2Letter = ["_"];
+    gga.OptionsListAccount[311] = "";
+    gga.OptionsListAccount[625] = 7;
+    const own = () => {
+        const { writes } = readComputed("eventShop", "plan", [[0]]).value;
+        writePaths(writes.map((write) => ({ ...write, path: `gga.${write.path}` })));
+    };
+    const app = server();
+    const id = await cloudSave(app);
+    own();
+    assert.equal(gga.OptionsListAccount[625], 17);
+    const res = await restore(app, id, ["OptionsListAccount"]);
+    assert.equal(res.body.ok, true, JSON.stringify(res.body));
+    assert.deepEqual([gga.OptionsListAccount[311], gga.OptionsListAccount[625]], ["", 7]);
+
+    // Back again with "Before restore": the item returns with its balls, so off and on gives no more.
+    assert.equal((await restore(app, res.body.before, ["OptionsListAccount"])).body.ok, true);
+    assert.deepEqual([gga.OptionsListAccount[311], gga.OptionsListAccount[625]], ["_", 17]);
+    gga.OptionsListAccount[311] = "";
+    own();
+    assert.deepEqual([gga.OptionsListAccount[311], gga.OptionsListAccount[625]], ["_", 17]);
+
+    await restore(app, id, ["OptionsListAccount"]);
+    own();
+    assert.equal(gga.OptionsListAccount[625], 17, "taken back once more, it gives again");
+});
+
+/** The save's lists and maps, in a game of its own version: hats, an item's upgrades, jars, a cog's map in a new slot. */
+const withLists = (t) => {
+    const StringMap = globals.gameContext["haxe.ds.StringMap"];
+    const mapOf = (h) => Object.assign(new StringMap(), { h });
+    const added = {
+        OptionsListAccount: Object.assign([], { 241: 146 }),
+        DoOnceREAL: 412.1,
+        Spelunk: Object.assign([], { 13: [0, 0], 46: ["HatA", "HatB"] }),
+        Jars: [[1, 0.5]],
+        ItemMap: [mapOf({ STR: 5 }), mapOf({})],
+        CogMap: [mapOf({ a: 1 })],
+        FarmCrop: mapOf({ 1: 10 }),
+    };
+    const old = Object.fromEntries(Object.keys(added).map((key) => [key, gga[key]]));
+    Object.assign(gga, added);
+    t.after(() => {
+        for (const key of Object.keys(old))
+            if (old[key] === undefined) delete gga[key];
+            else gga[key] = old[key];
+    });
+    return { StringMap, mapOf };
+};
+/** What the lists hold, as a copy keeps it. */
+const listsNow = () => JSON.stringify(["Spelunk", "Jars", "ItemMap", "CogMap", "FarmCrop"].map((key) => gga[key]));
+
+test("lists and maps that got longer, shorter or empty go back whole, and Before restore brings them again", async (t) => {
+    const { StringMap, mapOf } = withLists(t);
+    const app = server();
+    const before = listsNow();
+    const held = { hats: gga.Spelunk[46], jars: gga.Jars, items: gga.ItemMap[0], cogs: gga.CogMap };
+    const id = await cloudSave(app);
+
+    gga.Spelunk[46].push("HatC", "HatD"); // Add all
+    gga.Jars.length = 0; // every jar opened
+    delete gga.ItemMap[0].h.STR; // another item in the slot
+    gga.ItemMap[1].h.LUK = 3;
+    gga.CogMap.push(mapOf({ b: 2 }));
+    gga.FarmCrop.h[7] = 1;
+    delete gga.FarmCrop.h[1];
+    const changed = listsNow();
+
+    let res = await restore(app, id, "all");
+    assert.equal(res.body.ok, true, JSON.stringify(res.body.results));
+    assert.deepEqual(res.body.stayed, []);
+    assert.equal(listsNow(), before);
+    assert.ok(!("LUK" in gga.ItemMap[1].h), "the key is gone, not empty");
+    assert.deepEqual(
+        [
+            gga.Spelunk[46] === held.hats,
+            gga.Jars === held.jars,
+            gga.ItemMap[0] === held.items,
+            gga.CogMap === held.cogs,
+        ],
+        [true, true, true, true],
+        "written into the game's own lists and maps"
+    );
+
+    res = await restore(app, res.body.before, "all");
+    assert.equal(res.body.ok, true, JSON.stringify(res.body.results));
+    assert.equal(listsNow(), changed);
+    assert.ok(gga.CogMap[1] instanceof StringMap, "a map that comes back is one of the game's");
+
+    // One part alone: the hats, nothing else.
+    res = await restore(app, id, ["Spelunk"]);
+    assert.deepEqual(gga.Spelunk[46], ["HatA", "HatB"]);
+    assert.equal(gga.Jars.length, 0);
+});
+
+test("a copy from another game version: what the player collected goes back, what the update added stays and is named", async (t) => {
+    withLists(t);
+    const app = server();
+    const id = await cloudSave(app);
+    gga.OptionsListAccount[241] = 147;
+    gga.DoOnceREAL = 420.1;
+    gga.Spelunk[13] = [5, 6, 7]; // a table with a place more
+    gga.Spelunk[46].push("HatC");
+
+    const compared = await request(app.router, "POST", "/api/save-copies/compare", { id });
+    assert.equal(compared.body.otherGame, true);
+    const res = await restore(app, id, "all");
+    assert.equal(res.body.ok, true, JSON.stringify(res.body.results));
+    assert.deepEqual(gga.Spelunk[46], ["HatA", "HatB"]);
+    assert.deepEqual(gga.Spelunk[13], [0, 0, 7], "the place the game reads now is still there");
+    assert.deepEqual(
+        [gga.OptionsListAccount[241], gga.DoOnceREAL],
+        [147, 420.1],
+        "the update's one-time changes don't run again"
+    );
+    assert.deepEqual(res.body.stayed.map(({ key }) => key).sort(), ["Spelunk"]);
+});
+
+test("what changed since the copy before passes over one that can't be read", async () => {
+    const app = server();
+    const first = await cloudSave(app);
+    gga.Money += 1;
+    const broken = await cloudSave(app);
+    const last = await cloudSave(app);
+    fs.writeFileSync(path.join(app.dir, `${broken}.json.gz`), "half a file");
+    const { body } = await request(app.router, "POST", "/api/save-copies/since", { ids: [last, broken, first] });
+    assert.deepEqual(body.since[last].keys, [{ key: "Money", n: 1 }]);
+    assert.equal(body.since[broken], null);
+    assert.equal(body.since[first].first, true);
+
+    // The oldest one that can be read is the first; one before it that can't still says so.
+    const other = server();
+    const oldest = await cloudSave(other);
+    fs.writeFileSync(path.join(other.dir, `${oldest}.json.gz`), "half a file");
+    assert.equal(
+        (await request(other.router, "POST", "/api/save-copies/since", { ids: [oldest] })).body.since[oldest],
+        null
+    );
+});
+
+test("a value the game moves by itself is named when its write failed, and only then", () => {
+    const groups = [{ key: "Exp0", changes: [{ path: "Exp0[0]", onItsOwn: true, restorable: true }] }];
+    assert.deepEqual(whatStayed(groups, "all"), []);
+    assert.deepEqual(whatStayed(groups, "all", new Set(["Exp0[0]"])), [{ key: "Exp0", n: 1 }]);
+});
+
+test("after a restore the game saves to the cloud at once, and the answer says whether it got through", async (t) => {
+    const app = server();
+    const id = await cloudSave(app);
+    const answers = [];
+    game.runtime.evaluate = (options) => {
+        if (options.expression !== "saveNow()") return evaluate(options);
+        answers.push(gga.Money);
+        return Promise.resolve({ result: { value: game.saves } });
+    };
+    t.after(() => {
+        game.runtime.evaluate = (options) => (expressions.push(options.expression), evaluate(options));
+        delete game.saves;
+    });
+    const money = gga.Money;
+    for (const [said, through] of [
+        ["saved", true],
+        ["internet", false], // offline
+        ["nothing", false], // cloud saves are off (cloudz)
+    ]) {
+        game.saves = said;
+        gga.Money = money + 1;
+        assert.equal((await restore(app, id, "all")).body.cloudSaved, through, said);
+    }
+    assert.deepEqual(answers, [money, money, money], "asked once each, after the values were back");
+});
+
+test("a character made since the copy is never taken away, and is named", async (t) => {
+    const app = server();
+    const id = await cloudSave(app);
+    gga.PlayerDATABASE.h.Cat = { h: { Money: 3 } };
+    t.after(() => delete gga.PlayerDATABASE.h.Cat);
+    const res = await restore(app, id, "all");
+    assert.equal(gga.PlayerDATABASE.h.Cat.h.Money, 3);
+    assert.deepEqual(res.body.stayed, [{ key: "PlayerDATABASE", n: 1 }]);
+});
+
+test("a broken backup file and one from another account are refused with a reason, and nothing is written", async () => {
+    const app = server();
+    const id = await cloudSave(app);
+    const file = path.join(app.dir, `${id}.json.gz`);
+    const whole = fs.readFileSync(file);
+    gga.Money += 5;
+    expressions.length = 0;
+    const broken = [whole.subarray(0, 60), Buffer.from("not a backup"), Buffer.alloc(0), zlib.gzipSync("null")];
+    for (const bytes of broken) {
+        fs.writeFileSync(file, bytes);
+        const res = await restore(app, id, "all");
+        assert.equal(res.statusCode, 404);
+        assert.equal(res.body.error, "This backup's file is broken. Pick another one.");
+    }
+    fs.writeFileSync(file, zlib.gzipSync(JSON.stringify({ character: "Zed", players: ["Zed"], save: { Money: 1 } })));
+    const res = await restore(app, id, "all");
+    assert.equal(res.statusCode, 409);
+    assert.match(res.body.error, /^This backup is from another account/);
+    assert.deepEqual(writesSent(), []);
+});
+
 test("a selection matching only protected values has nothing to restore", async () => {
     const app = server();
     const id = await cloudSave(app);
@@ -372,7 +638,16 @@ test("a selection matching only protected values has nothing to restore", async 
         "CloudsaveTimer",
         "PlayerDATABASE",
     ]);
-    assert.deepEqual(res.body, { ok: true, results: [], before: null, after: null, afterError: null });
+    // TimeAway is what the game moves by itself: not named.
+    assert.deepEqual(res.body, {
+        ok: true,
+        results: [],
+        stayed: [{ key: "ServerGemsReceived", n: 1 }],
+        before: null,
+        after: null,
+        afterError: null,
+        cloudSaved: null,
+    });
     assert.deepEqual(writesSent(), []);
 });
 

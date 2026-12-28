@@ -1,0 +1,52 @@
+/* A muncher and its five foods on one line. */
+.munchers-list {
+    display: grid;
+    gap: 14px;
+}
+.viewport .munch-line.press-grid {
+    grid-template-columns: minmax(0, 1.05fr) repeat(5, minmax(0, 1fr));
+    margin: 0;
+    padding: 0;
+}
+/* The foods have long names: each keeps to its own column. */
+.munch-line .press-tile__name {
+    -webkit-line-clamp: 4;
+    max-width: 100%;
+    margin-right: 0;
+    margin-left: 0;
+}
+.munch-line .press-tile:first-child .press-tile__name {
+    font-size: 1.0625rem;
+    line-height: 1.375rem;
+}
+.munch-line .press-tile__note {
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+}
+/* Beside the right side of a small window the longest words ("Vampirium", "Behemoure") stay whole. */
+@media (min-width: 900px) and (max-width: 1023px) {
+    .munch-line .press-tile .press-tile__name {
+        padding: 0;
+        font-size: 0.8125rem;
+        letter-spacing: -0.01em;
+    }
+    .munch-line .press-tile:first-child .press-tile__name {
+        font-size: 0.875rem;
+    }
+    .munch-line .press-tile__note {
+        font-size: 0.8125rem;
+        white-space: normal;
+    }
+}
+@media (min-width: 900px) and (max-width: 959px) {
+    .munch-line .press-tile .press-tile__name,
+    .munch-line .press-tile:first-child .press-tile__name {
+        font-size: 0.75rem;
+        letter-spacing: -0.02em;
+    }
+}
+@media (max-width: 560px) {
+    .viewport .munch-line.press-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}

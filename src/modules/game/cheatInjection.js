@@ -10,15 +10,15 @@ const CDP = require("chrome-remote-interface");
 const fs = require("fs").promises;
 const { getRuntimePath } = require("../utils/runtimePaths");
 const { objToString } = require("../utils/helpers");
-const { gameKey } = require("../server/wsServer");
+const { gameKey, automationSwitched } = require("../server/wsServer");
 const { createLogger } = require("../utils/logger");
-const { noteGameError } = require("../supportReport");
+const { noteCommand, noteGameError } = require("../supportReport");
 
 const log = createLogger("Injection");
 
 /**
  * Set up CDP interception and inject cheats into the game
- * @param {string} hook - WebSocket URL for CDP connection
+ * @param {string|undefined} hook - the game page's WebSocket URL; none for the Steam game, whose only page is the game
  * @param {Object} config - Configuration object containing injection settings
  * @param {Array} startupCheats - Array of cheat names to run on startup
  * @param {Object} cheatConfig - Configuration for individual cheats
@@ -26,12 +26,19 @@ const log = createLogger("Injection");
  * @returns {Promise<Object>} CDP client instance
  */
 async function setupIntercept(hook, config, startupCheats, cheatConfig, cdpPort) {
-    const options = {
-        tab: hook,
-        port: cdpPort,
-    };
-    const client = await CDP(options);
+    // Without a target the library takes the browser's first tab: a menu tab listed before the game got the cheats.
+    const client = await CDP({ target: hook, port: cdpPort });
+    try {
+        await intercept(client, config, startupCheats, cheatConfig);
+        return client;
+    } catch (error) {
+        // Nobody else holds this connection yet: left open, it would keep working on the game beside a Try again's.
+        client.close().catch(() => {});
+        throw error;
+    }
+}
 
+async function intercept(client, config, startupCheats, cheatConfig) {
     const { DOM, Page, Network, Runtime, Fetch } = client;
     log.info("Setting up cheat injection");
 
@@ -42,6 +49,7 @@ async function setupIntercept(hook, config, startupCheats, cheatConfig, cdpPort)
         `let startupCheats = ${JSON.stringify(startupCheats)};\n` +
         `let cheatConfig = ${objToString(cheatConfig)};\n` +
         `let webPort = ${config.webPort};\n` +
+        `let pinnedCheats = ${JSON.stringify(config.pinnedCheats ?? [])};\n` +
         `let webKey = ${JSON.stringify(gameKey)};\n` +
         `${cheats}`;
 
@@ -54,8 +62,26 @@ async function setupIntercept(hook, config, startupCheats, cheatConfig, cdpPort)
     const frameOf = (frame) =>
         frame &&
         `${frame.functionName || "(anonymous)"} (${String(frame.url).split(/[\\/]/).pop()}:${frame.lineNumber + 1}:${frame.columnNumber + 1})`;
+    // While the injector listens, the game's page keeps every object it logged and every error it threw, so an error each
+    // frame would fill it over hours. Everything needed is in the event itself, so the page may let go of them.
+    let letsGo = false;
+    const letGo = () => {
+        if (letsGo) return;
+        letsGo = true;
+        setTimeout(() => {
+            letsGo = false;
+            Runtime.releaseObjectGroup({ objectGroup: "console" }).catch(() => {}); // the game closed
+        }, 1000).unref();
+    };
     Runtime.consoleAPICalled((entry) => {
+        if (entry.args.some((arg) => arg.objectId)) letGo();
         log.debug(entry.args.map((arg) => arg.value).join(" "));
+        if (entry.args[0]?.value === "[Automations] switched") void automationSwitched();
+        // A pin pressed in the game's own bar (src/cheats/ui/strip.js).
+        if (entry.args[0]?.value === "[Cheats] pressed") {
+            noteCommand(entry.args[1]?.value, entry.args[2]?.value);
+            void automationSwitched();
+        }
         if (entry.type === "error")
             noteGameError(
                 entry.args.map((arg) => arg.value ?? arg.description ?? arg.type).join(" "),
@@ -63,11 +89,17 @@ async function setupIntercept(hook, config, startupCheats, cheatConfig, cdpPort)
             );
     });
     Runtime.exceptionThrown(({ exceptionDetails: details }) => {
+        letGo();
         const frame = details.stackTrace?.callFrames?.[0] ?? (details.url ? details : null);
-        noteGameError(details.exception?.description ?? details.text, frameOf(frame) ?? "");
+        const text = details.exception?.description ?? details.text;
+        // Whole, with its stack, in the log file: once each, as one can come back every few seconds.
+        if (noteGameError(text, frameOf(frame) ?? "")) log.file("warn", "The game had an error:", text);
     });
 
-    await Promise.all([Runtime.enable(), Page.enable(), Network.enable(), DOM.enable()]);
+    // Network is on for the switched-off cache only. By default it also keeps a copy of everything the game downloads, in
+    // the game's own memory; nothing here reads those.
+    const keepNothing = { maxTotalBufferSize: 0, maxResourceBufferSize: 0 };
+    await Promise.all([Runtime.enable(), Page.enable(), Network.enable(keepNothing), DOM.enable()]);
 
     Fetch.requestPaused(
         async ({
@@ -115,7 +147,11 @@ async function setupIntercept(hook, config, startupCheats, cheatConfig, cdpPort)
 
                 // Assign the game variable to a global window property for cheat access
                 const replacementRegex = new RegExp(config.injreg);
-                const newBody = originalBody.replace(replacementRegex, `window.__idleon_cheats__=${AppVar[0]};$&`);
+                // The Steam game runs in a frame, and the cheats in the page around it: their early hooks wait for the
+                // classes there. On the web that page is the game's own.
+                const registry = `window.__idleon_cheats__=${AppVar[0]};`;
+                const toPage = `try{window.parent.__idleon_cheats__=${AppVar[0]}}catch(e){}`;
+                const newBody = originalBody.replace(replacementRegex, `${registry}${toPage};$&`);
 
                 log.debug("Patching game script");
 
@@ -168,7 +204,6 @@ async function setupIntercept(hook, config, startupCheats, cheatConfig, cdpPort)
     });
 
     log.debug("Request interceptor attached");
-    return client;
 }
 
 /**

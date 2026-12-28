@@ -1,161 +1,287 @@
 /* ── Construction: Cogs ───────────────────────────────────────────────── */
-/* .cogs-scroll    → .scrollable-panel (.content-stack if needed)             */
-/* .cogs-write-status* → .write-status / --loading / --success / --error     */
+/* The game's cog board, drawn with its own pieces: 12 by 8 spots, 12 tiny ones down each side. Its right side is the
+   press pages' (press-page.css).                                                                              */
 
-.cogs-board-shell {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    border: 1px solid var(--c-border);
-    background: var(--c-panel-dim);
-    padding: 10px;
-    min-width: 0;
-    overflow-x: auto; /* the board has the game's fixed size: where it doesn't fit, it scrolls inside its box */
+/* 13⅓ spots across and 8 down, tiny ones two thirds of a spot: as wide as the list allows, and no taller than its room. */
+.cogs-tab {
+    padding: 0 0 12px;
 }
-
-.cogs-board-content {
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 10px;
-    width: 100%;
-}
-
-.cogs-board-layout {
+.cogs-board {
+    --side-gap: 6px;
     display: grid;
-    grid-template-columns: auto auto auto;
-    gap: 6px;
-    width: max-content;
-    max-width: 100%;
-    margin: 0 auto;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 36fr) minmax(0, 2fr);
+    gap: var(--side-gap);
+    max-width: calc((100vh - var(--cogs-over, 172px)) * 5 / 3 + 2 * var(--side-gap));
 }
-
-.cogs-main-grid {
+.cogs-grid {
     display: grid;
-    grid-template-columns: repeat(12, 44px);
-    grid-template-rows: repeat(8, 44px);
-    gap: 4px;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
 }
-
-.cogs-side-grid {
+.cogs-side {
     display: grid;
-    grid-template-rows: repeat(12, 44px);
-    gap: 4px;
     align-content: start;
 }
 
+/* Square by its padding (Chromium 87 has no aspect-ratio); the pieces lie over it where the game puts them: a spot is
+   47 px of the game, its wood 42 by 43 at 3 and 2, a cog the whole of it. */
 .cogs-slot {
     position: relative;
-    border: 1px solid var(--c-border);
-    background: var(--c-panel);
+    display: block;
+    width: 100%;
+    min-width: 0;
+    height: 0;
+    padding: 0 0 100%;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
     cursor: pointer;
-    padding: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    transition:
-        border-color 0.15s,
-        box-shadow 0.15s;
 }
-
-.cogs-slot-bg {
+.cogs-piece {
     position: absolute;
+    pointer-events: none;
+}
+.cogs-piece--square {
+    left: 6.4%;
+    top: 4.3%;
+    width: 89.4%;
+    height: 91.5%;
+}
+.cogs-piece--cog {
     inset: 0;
     width: 100%;
     height: 100%;
-    pointer-events: none;
-    z-index: 0;
+}
+.cogs-piece--face {
+    left: 17%;
+    top: 16%;
+    width: 68%;
+    height: 68%;
+}
+/* The same on the sides: 33 px of the game, the wood 30 by 31, a tiny cog wider than its spot. */
+.cogs-piece--tiny-square {
+    left: 4.5%;
+    top: 3%;
+    width: 91%;
+    height: 94%;
+}
+.cogs-piece--tiny {
+    left: -18%;
+    top: -18%;
+    width: 136%;
+    height: 136%;
 }
 
-.cogs-slot-flag {
-    position: absolute;
-    inset: -4px;
-    width: calc(100% + 8px);
-    height: calc(100% + 8px);
-    pointer-events: none;
-    z-index: 2;
-}
-
-.cogs-slot-cog {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    z-index: 1;
-}
-
-.cogs-slot:hover {
-    border-color: var(--c-border-strong);
-}
-
-.cogs-slot--main {
-    width: 44px;
-    height: 44px;
-}
-
-.cogs-slot--small {
-    width: 44px;
-    height: 44px;
-}
-
-/* The open cog: a lavender ring over its pictures, so it shows which cog the editor under the board is for. */
-.cogs-slot--selected::after {
+/* What the pressed cog's boosts reach, a quiet lavender wash on the wood; the pressed cog, the menu's lavender ring. */
+.cogs-slot::after {
     content: "";
     position: absolute;
-    inset: 0;
-    z-index: 3;
-    box-shadow: 0 0 0 2px var(--c-cogs-selected-ring) inset;
+    left: 6.4%;
+    top: 4.3%;
+    width: 89.4%;
+    height: 91.5%;
+    border-radius: 3px;
     pointer-events: none;
 }
-
-/* The cog editor opens in place under the board: one group of the page's value rows (AccountSection), its line
-   carrying the slot, its state in plain words, and Lock and Unlock. Its rows and the tiny cog's two rows sit straight
-   in the group. */
-/* Focus lands on the editor when a cog is opened from the keyboard: the menu's focus ring, round like the group. */
-.cogs-editor:focus-visible {
-    outline: 2px solid var(--c-accent);
-    /* Inside its edge: the list scrolls, and would cut a ring drawn outside it. */
-    outline-offset: -2px;
-    border-radius: 10px;
+.cogs-slot:hover::after {
+    background: var(--c-white-05);
+}
+.cogs-slot--reached::after {
+    background: var(--c-accent-20);
+}
+.cogs-slot--reached:hover::after {
+    background: var(--c-accent-25);
+}
+.cogs-slot--selected::after,
+.cogs-slot:focus-visible::after {
+    box-shadow: 0 0 0 2px var(--c-accent);
+}
+.cogs-slot--selected {
+    z-index: 1;
+}
+.cogs-slot,
+.cogs-slot:focus,
+.cogs-slot:focus-visible {
+    outline: none;
 }
 
+/* The game hands no pictures: plain squares, a filled one brighter. */
+.cogs-board.is-plain .cogs-slot::before {
+    content: "";
+    position: absolute;
+    inset: 4%;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: var(--c-white-05);
+}
+.cogs-board.is-plain .cogs-slot--locked::before,
+.cogs-board.is-plain .cogs-slot--charging::before {
+    border: 1px dashed var(--c-hairline);
+    background: none;
+}
+.cogs-board.is-plain .cogs-slot--filled::before {
+    background: var(--c-accent-25);
+}
+
+/* ── The right side: the pressed cog ── */
+.cogs-editor {
+    outline: none;
+}
 .cogs-editor__rows,
 .cogs-tiny-editor {
     display: contents;
 }
+/* The room PressSide keeps for it (its trial): a cog with up to three stats, or an open list, and the cheats stay put. */
+.press-side__trial .cogs-room {
+    min-height: calc(var(--press-box-h, 190) * 1px + 326px);
+}
 
-.cogs-editor__state {
+/* A value's word and what it means on the left, its field on the right; what a save says stands in the meaning's place. */
+.viewport .press-values.press-field.cogs-field {
+    position: relative;
+    grid-template-rows: minmax(0, 1fr) auto;
+    row-gap: 0;
+    align-content: center;
+    grid-template-columns: clamp(104px, calc(var(--press-side, 400px) * 0.4), 168px) minmax(0, 1fr) auto;
+    align-items: center;
+    min-height: 52px;
+    margin: 0;
+}
+.cogs-field .account-row__titles {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+.cogs-field .account-row__bonus,
+.cogs-field .account-row__name:only-child {
+    font-size: 0.875rem;
+    font-weight: 450;
+    line-height: 1.125rem;
+    color: var(--c-text-body);
+}
+.cogs-field .account-row__bonus + .account-row__name {
+    font-size: 0.75rem;
+    line-height: 1rem;
     color: var(--c-text-muted);
 }
-
-/* What a save says stands apart from the slot's state before it and the button after it. */
-.cogs-editor .write-status:not(:empty) {
-    margin-inline: 12px;
+.viewport .cogs-field .account-row__controls > .pick-in-place__opener {
+    grid-column: 2 / -1;
+    width: 100%;
+    height: 40px;
+    padding: 0 14px 0 16px;
+    border-radius: 10px;
+    background: var(--c-btn);
+}
+.viewport .cogs-row--yang .account-row__controls > .pick-in-place__opener {
+    display: none;
+}
+.viewport .press-values.press-field.cogs-field > .account-row__controls > .account-btn,
+.viewport .press-values.press-field.cogs-field .number-input-wrapper,
+.viewport .cogs-field .account-row__controls > .pick-in-place__opener,
+.cogs-field .cogs-value {
+    grid-row: 1 / span 2;
+}
+.viewport .press-values.press-field.cogs-field .save-state {
+    grid-row: 2;
+    grid-column: 1;
+    justify-self: start;
+    max-width: 100%;
+    margin: 0;
+    padding: 0 8px 0 0;
+    height: auto;
+    min-height: 16px;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    text-align: left;
+}
+.viewport
+    .press-values.press-field.cogs-field
+    .save-state:not([class*="save-state--l"]):not([class*="save-state--s"]):not([class*="save-state--e"]) {
+    height: 0;
+    min-height: 0;
+}
+.viewport .cogs-field .save-state--said .save-state__label {
+    padding: 0;
+    line-height: 1rem;
+    text-align: left;
+}
+/* The ✓ alone stands beside the words. */
+.viewport .press-values.press-field.cogs-field:not(.is-undo-offered):not(.is-undo-warned) .save-state--success {
+    grid-row: 1;
+    justify-self: end;
+}
+/* The words alone: the field's red ring marks it already. */
+.viewport .cogs-field .save-state--error .save-state__mark {
+    display: none;
+}
+.cogs-field.is-saving .account-row__bonus + .account-row__name,
+.cogs-field.is-save-failed .account-row__bonus + .account-row__name,
+.cogs-field.is-undo-refused .account-row__bonus + .account-row__name,
+.cogs-field.is-undo-warned .account-row__bonus + .account-row__name,
+.cogs-field.is-undo-offered .account-row__bonus + .account-row__name {
+    display: none;
+}
+.cogs-value {
+    grid-column: 2 / -1;
+    padding-left: 16px;
+    font-size: var(--size-value);
+    font-weight: 450;
+    color: var(--c-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+.cogs-value--word {
+    font-size: var(--size-body);
 }
 
-/* Lock or Unlock: only the change the slot can take shows. */
-.cogs-editor .account-btn[hidden] {
+/* On a narrow side the number takes the room of its − and +. */
+.viewport [data-press-tight="long"] .cogs-field .number-input-btn,
+.viewport [data-press-tight="all"] .cogs-field .number-input-btn {
     display: none;
 }
 
-/* The pattern's pick takes a stat field's width, so the fields and the pick line up down the editor. */
-.cogs-editor .account-row__controls > .pick-in-place__opener {
-    width: 9.5rem;
+/* A stat that counts only elsewhere (b) or does nothing (k): its name a step quieter. */
+.cogs-row--dead .account-row__bonus {
+    color: var(--c-text-muted);
 }
 
-/* The tiny type's steps keep their whole word ("Flaggy"). */
-.cogs-editor .step-picker__step {
-    flex: 1 0 auto;
-    padding: 0 12px;
+/* The Undo of a Lock or Unlock, while another spot than its own is open. */
+.cogs-acts.is-another .undo-all {
+    visibility: hidden;
 }
 
-/* .write-status / --loading / --success / --error → _account-pages.css */
-
-@media (max-width: 980px) {
-    .cogs-board-content {
-        flex-direction: column;
-        align-items: center;
-    }
+/* A cog's picture before its name in a list. */
+.cogs-piece--option {
+    position: static;
+    width: 36px;
+    height: 36px;
+    margin-right: 10px;
+    flex: none;
+}
+.cogs-add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.cogs-add .pick-in-place {
+    flex: 1 0 100%;
+}
+.cogs-add__opener {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 0;
+    font-size: 0.875rem;
+    font-weight: 550;
+    color: var(--c-accent);
+}
+.cogs-add__opener .icon-base {
+    width: 14px;
+    height: 14px;
+}
+.cogs-note {
+    margin: 0;
+    padding: 12px 0;
+    font-size: 0.875rem;
+    color: var(--c-text-muted);
 }

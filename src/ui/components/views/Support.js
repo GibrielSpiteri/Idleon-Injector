@@ -1,5 +1,9 @@
 /**
- * Support (#411): three steps to get help from lumbot. Copy report builds the help report fresh on each press (the
+ * Support (#411): what the account check finds in the save, then three steps to get help from lumbot. The check is
+ * read fresh each time the page opens and after each Fix; the help report reads the same check, so the two match.
+ * Fix is offered only where the check says how (NaN, Infinity, an amount's fraction, a vial over 13, a stored item that
+ * doesn't exist),
+ * and the server copies the save first ("Before fix"), so History > Backups takes it back. Copy report builds the help report fresh on each press (the
  * server's /api/support-report) and puts it on the clipboard; Open Discord goes to #ask-lumbot; the player pastes it in
  * their thread. The report itself stays folded away under "See what's in it" (Lumi: shown in full it "makes the page
  * scary"), and opening it shows the exact text that gets pasted.
@@ -8,16 +12,30 @@ import van from "../../vendor/van-1.6.0.js";
 import store from "../../state/store.js";
 import { VIEWS, IS_ELECTRON } from "../../state/constants.js";
 import { Icons } from "../../assets/icons.js";
-import { fetchSupportReport } from "../../services/api.js";
+import { fetchAccountCheck, fetchSupportReport, fixAccountProblem } from "../../services/api.js";
 import { copyToClipboard } from "../../utils/index.js";
 import { AccountTabHeader } from "./account/components/AccountTabHeader.js";
 import { RowTitles } from "./account/components/AccountRow.js";
 import { Said, replay, useSaid } from "../inPlace.js";
+import { changesVersion } from "../../services/changeLog.js";
+import { clearCaches } from "./account/undo.js";
+import { CHARACTER_CHANGED, NO_CHARACTER } from "./account/accountShared.js";
+import { hidesWindows, problemWords } from "./saveProblems.js";
 
-const { div, span, button, a, kbd, pre } = van.tags;
+const { div, span, button, a, kbd, pre, h4, dl, dt, dd } = van.tags;
 
 export const ASK_LUMBOT_URL = "https://discord.com/channels/1474771518071378127/1510616432675782697";
 const COPIED_MS = 2500;
+
+/** The menu's keys (App.js). */
+const KEYS = [
+    ["Search the menu", "Ctrl K"],
+    ["Search this page", "/"],
+    ["Cheats", "1"],
+    ["Settings", "3"],
+    ["Value search", "4"],
+    ["DevTools", "5"],
+];
 
 /** Copy from a press that waited for the server: the old way first (it works in the game's frame), then the new one. */
 const copyText = async (text) => {
@@ -38,6 +56,195 @@ const Step = (n, bonus, name, ...controls) =>
         div({ class: "account-row__info" }, RowTitles({ bonus, name })),
         div({ class: "account-row__controls" }, ...controls)
     );
+
+/** A failed fix in a few words: the game's refusals in the menu's own lines, anything else as a retry. */
+const fixFailure = (error) =>
+    error?.message === NO_CHARACTER
+        ? NO_CHARACTER
+        : error?.message === CHARACTER_CHANGED
+          ? CHARACTER_CHANGED
+          : "Couldn't fix. Try again.";
+
+/** The account check's panel: "Your save: 2 problems", a line per problem with Fix where it can, then the shadowban. */
+const SaveCheck = () => {
+    const check = van.state(null);
+    const failed = van.state(false);
+    const reading = van.state(false);
+    const fixing = van.state(""); // the path a fix runs on
+    const headSaid = useSaid(8000);
+    const rowSaids = new Map(); // a failed fix stays on its row through the re-reads
+    const rowSaid = (path) => rowSaids.get(path) ?? rowSaids.set(path, useSaid()).get(path);
+    const fixButtons = new Map(); // each row's Fix as last drawn, by path: a re-read draws the rows again
+    const heading = h4({ class: "support-check__title", tabindex: "-1" });
+    let newest = 0;
+
+    /** Read the check again; only the newest answer is shown. */
+    const read = async () => {
+        const ticket = ++newest;
+        reading.val = true;
+        try {
+            const { check: found } = await fetchAccountCheck();
+            if (ticket !== newest) return;
+            check.val = found;
+            failed.val = false;
+        } catch {
+            if (ticket === newest) failed.val = true;
+        } finally {
+            if (ticket === newest) reading.val = false;
+        }
+    };
+
+    const fix = async (problem, pressed) => {
+        if (fixing.val) return;
+        const hadFocus = document.activeElement === pressed;
+        const character = check.val.character;
+        fixing.val = problem.path;
+        headSaid.clear();
+        rowSaid(problem.path).clear();
+        // The values that landed change the totals the game keeps built from them. A failed fix may have landed some
+        // too; clearing a total nothing changed only makes the game build it again.
+        const clear = () => clearCaches(problem.fix.map((write) => write.path.replace(/^gga\./, "")));
+        try {
+            const answer = await fixAccountProblem(problem.path, character);
+            const cleared = await clear();
+            await read();
+            // The game sets its windows up again on each map, once nothing stops that any more. The fix's own check says
+            // so: the page's may still be the old one, while news of the check has it read once more.
+            const left = (answer.check ?? check.val)?.problems;
+            const windows = hidesWindows(problem) && !left?.some(hidesWindows);
+            headSaid.say(
+                "done",
+                `${answer.before ? "Fixed." : "Already fixed."}${windows ? " Change maps to get the windows back." : ""}${cleared ? "" : " Totals may be off. Refresh."}${
+                    answer.before ? " Undo it in History › Backups." : ""
+                }`
+            );
+        } catch (error) {
+            await clear();
+            await read();
+            const still = check.val?.problems.some((p) => p.path === problem.path);
+            (still ? rowSaid(problem.path) : headSaid).say("failed", fixFailure(error));
+        } finally {
+            fixing.val = "";
+            changesVersion.val++; // a line about what a change broke looks again
+        }
+        // The re-read draws the rows again: focus goes back to the row's Fix when the row is still there (a failure),
+        // or to the panel's title when it went. Focus the player moved elsewhere meanwhile stays there.
+        if (hadFocus && (document.activeElement === document.body || !document.activeElement)) {
+            const again = fixButtons.get(problem.path);
+            (again?.isConnected ? again : heading).focus({ preventScroll: true });
+        }
+    };
+
+    const Problem = (problem) => {
+        const words = problemWords(problem);
+        const said = rowSaid(problem.path);
+        const fixButton =
+            problem.fix &&
+            button(
+                {
+                    type: "button",
+                    class: "btn-quiet btn-sm support-fix",
+                    "aria-busy": () => String(fixing.val === problem.path),
+                    // Stays enabled while a fix runs, so focus stays put; a press meanwhile does nothing.
+                    onclick: () => fix(problem, fixButton),
+                    onmousedown: (e) => e.preventDefault(),
+                },
+                span({ class: "support-fix__face", "aria-hidden": () => String(fixing.val === problem.path) }, "Fix"),
+                span(
+                    { class: "support-fix__face", "aria-hidden": () => String(fixing.val !== problem.path) },
+                    "Fixing…"
+                )
+            );
+        if (fixButton) fixButtons.set(problem.path, fixButton);
+        return div(
+            {
+                class: `account-row support-problem ${fixButton ? "support-problem--fix" : ""}`,
+                "data-path": problem.path,
+            },
+            span({ class: "account-row__index support-problem__mark", "aria-hidden": "true" }, Icons.Warning()),
+            div(
+                { class: "account-row__info" },
+                RowTitles({
+                    bonus: words.line,
+                    name: words.hint,
+                    note: problem.switchTo ? `Play ${problem.switchTo} to fix it.` : null,
+                })
+            ),
+            div(
+                { class: "account-row__controls" },
+                Said({ said: said.said, className: "support-said" }),
+                fixButton || null
+            )
+        );
+    };
+
+    // Each opening reads the save again, and so does news of the check from elsewhere (the check at start, a report)
+    // while the page is open, so the list is never an old one.
+    van.derive(() => {
+        void store.app.saveBroken;
+        if (store.app.activeTab === VIEWS.SUPPORT.id) void read();
+    });
+
+    const count = () => {
+        const { problems, total } = check.val;
+        const listed = problems.reduce((n, p) => n + p.count, 0);
+        const n = `${problems.length}${total > listed ? "+" : ""}`;
+        return problems.length ? `${n} problem${n === "1" ? "" : "s"}` : "no problems";
+    };
+
+    return div(
+        { class: "tabbed-list no-tabs is-short support-check" },
+        div(
+            { class: "support-check__head" },
+            span(
+                {
+                    class: () => `support-check__icon ${check.val?.problems.length && !failed.val ? "is-broken" : ""}`,
+                    "aria-hidden": "true",
+                },
+                () => (!check.val || failed.val ? span() : check.val.problems.length ? Icons.Warning() : Icons.Check())
+            ),
+            van.add(heading, () =>
+                failed.val ? "Couldn't check your save." : check.val ? `Your save: ${count()}` : "Checking your save…"
+            ),
+            Said({ said: headSaid.said, className: "support-check__said" }),
+            () =>
+                failed.val
+                    ? button(
+                          {
+                              type: "button",
+                              class: "btn-quiet btn-sm support-check__again",
+                              "aria-busy": () => String(reading.val),
+                              onclick: () => !reading.val && read(),
+                          },
+                          () => (reading.val ? "Checking…" : "Check again")
+                      )
+                    : span()
+        ),
+        () =>
+            div(
+                { class: "tabbed-list__body support-check__body" },
+                ...(check.val && !failed.val
+                    ? [
+                          ...check.val.problems.map(Problem),
+                          check.val.shadowban &&
+                              div(
+                                  { class: "account-row support-problem support-problem--quiet" },
+                                  span({ class: "account-row__index" }),
+                                  div(
+                                      { class: "account-row__info" },
+                                      RowTitles({
+                                          bonus: "Shadowban is on",
+                                          name: check.val.shadowban.why.length
+                                              ? `Kept on by: ${check.val.shadowban.why.join(", ")}`
+                                              : "",
+                                      })
+                                  )
+                              ),
+                      ].filter(Boolean)
+                    : [])
+            )
+    );
+};
 
 export const Support = () => {
     const text = van.state(""); // the last report built: what was copied, or what opening the fold made
@@ -142,39 +349,59 @@ export const Support = () => {
                 { class: "account-sub-tab-pane active history-pane support-page" },
                 AccountTabHeader({ title: "Support", description: "Something broke? lumbot can look at it." }),
                 div(
-                    { class: "tabbed-list no-tabs is-short support-steps" },
+                    { class: "support-parts" },
                     div(
-                        { class: "tabbed-list__body" },
-                        Step(
-                            1,
-                            "Copy the report",
-                            "Nothing private in it.",
-                            Said({ said: copySaid.said, className: "support-said" }),
-                            copyButton
+                        { class: "support-help" },
+                        SaveCheck(),
+                        div(
+                            { class: "tabbed-list no-tabs is-short support-steps" },
+                            div(
+                                { class: "tabbed-list__body" },
+                                Step(
+                                    1,
+                                    "Copy the report",
+                                    "Nothing private in it.",
+                                    Said({ said: copySaid.said, className: "support-said" }),
+                                    copyButton
+                                ),
+                                Step(
+                                    2,
+                                    "Open Discord",
+                                    "Go to #ask-lumbot.",
+                                    Said({ said: openSaid.said, className: "support-said" }),
+                                    discord
+                                ),
+                                Step(
+                                    3,
+                                    "Paste it in your lumbot thread",
+                                    "Add what went wrong.",
+                                    kbd({ class: "menu-bar__kbd support-kbd" }, "Ctrl V")
+                                )
+                            )
                         ),
-                        Step(
-                            2,
-                            "Open Discord",
-                            "Go to #ask-lumbot.",
-                            Said({ said: openSaid.said, className: "support-said" }),
-                            discord
-                        ),
-                        Step(
-                            3,
-                            "Paste it in your lumbot thread",
-                            "Add what went wrong.",
-                            kbd({ class: "menu-bar__kbd support-kbd" }, "Ctrl V")
+                        div({ class: "support-peek-line" }, toggle),
+                        div({ id: "support-report-text", class: "support-report", hidden: () => !open.val }, () =>
+                            text.val
+                                ? pre(
+                                      { class: "support-report__text", tabindex: "0", "aria-label": "The report" },
+                                      text.val
+                                  )
+                                : div(
+                                      { class: "support-report__wait", role: "status" },
+                                      building.val ? "Reading your save…" : "Couldn't make the report. Try again."
+                                  )
+                        )
+                    ),
+                    dl(
+                        { class: "support-keys" },
+                        ...KEYS.map(([what, key]) =>
+                            div(
+                                { class: "support-keys__row" },
+                                dt(what),
+                                dd(kbd({ class: "menu-bar__kbd support-kbd" }, key))
+                            )
                         )
                     )
-                ),
-                div({ class: "support-peek-line" }, toggle),
-                div({ id: "support-report-text", class: "support-report", hidden: () => !open.val }, () =>
-                    text.val
-                        ? pre({ class: "support-report__text", tabindex: "0", "aria-label": "The report" }, text.val)
-                        : div(
-                              { class: "support-report__wait", role: "status" },
-                              building.val ? "Reading your save…" : "Couldn't make the report. Try again."
-                          )
                 )
             )
         )

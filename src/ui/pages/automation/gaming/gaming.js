@@ -1,159 +1,165 @@
 /**
  * Automation › Gaming: which Gaming upgrades the gaming automation buys with bits, by the shared rule ("Save for it",
- * saving %), each up to its stop-at, and whether it harvests a full garden and digs while Gaming is open.
+ * saving %), each up to its stop-at, and whether it harvests a full garden and digs while Gaming is open. Over them
+ * stands the Gaming Loop ("automation gamingloop"), another automation, which presses Harvest All, the shovel, the
+ * squirrel and the sprinkler in turn while the garden is open, with how long it pauses between presses.
  *
  * Reads readComputed("automation", "gaming") (bits, every upgrade with its level, next cost and lock) and saves
- * cheatConfig.automation.gaming, one { id, on, stopAt, save } per upgrade, gamingSaving, gamingAutoHarvest and
- * gamingAutoDig.
+ * cheatConfig.automation.gaming, one { id, on, stopAt, save } per upgrade, gamingSaving, gamingAutoHarvest,
+ * gamingAutoDig, and gamingLoopDelayMin and gamingLoopDelayMax (ms).
  */
 
 import van from "../../../vendor/van-1.6.0.js";
 import { definePage } from "../../../menu/menuModel.js";
 import { readComputed } from "../../../services/api.js";
-import { formatNumber } from "../../../utils/numberFormat.js";
-import { Said } from "../../../components/inPlace.js";
-import { createStaticRowReconciler, getOrCreateState } from "../../../components/views/account/accountShared.js";
+import { setIfChanged } from "../../../utils/index.js";
+import { getOrCreateState } from "../../../components/views/account/accountShared.js";
 import {
-    AutomationPage,
     AutomationStats,
-    PickRow,
-    SAVING_DETAIL,
-    SettingRow,
-    automationColumns,
     createAutomationPicks,
     createAutomationSetting,
     useAutomationTab,
     usePicksBulk,
 } from "../../../components/views/account/automation.js";
-import { AccountSection } from "../../../components/views/account/components/AccountSection.js";
-import { AccountToggleRow } from "../../../components/views/account/components/AccountToggleRow.js";
+import {
+    AutomationPress,
+    GroupPart,
+    SavingField,
+    SettingField,
+    SettingSwitch,
+    automationPicture,
+    automationThing,
+    costText,
+    heldText,
+    pickThings,
+    useAutomationPress,
+} from "../../../components/views/account/automationPress.js";
 
-const { div, span } = van.tags;
-
-// Like the game's own panels, small amounts show whole: a cost rounded up, what is held rounded down.
-const costText = (value) => formatNumber(value < 1000 ? Math.ceil(value) : value);
-const heldText = (value) => formatNumber(value < 1000 ? Math.floor(value) : value);
+const { div } = van.tags;
 
 const CHEAT = "automation gaming";
-const COLUMNS = automationColumns({ values: ["Level", "Next level"], save: true, stopAt: "Stop at level" });
+const LOOP_CHEAT = "automation gamingloop";
+const WORDS = ["Gaming upgrade", "Gaming upgrades"];
 
 const SWITCHES = [
     ["gamingAutoHarvest", "Harvest a full garden", "Skips plant types you locked"],
-    ["gamingAutoDig", "Dig when the shovel is ready", null],
+    ["gamingAutoDig", "Dig with the shovel", "Once it's ready"],
 ];
 
+// The Gaming Loop's pause after a press, in ms. A longest below the shortest counts as the shortest.
+const PAUSES = [
+    ["gamingLoopDelayMin", "Shortest pause", "Milliseconds after a press"],
+    ["gamingLoopDelayMax", "Longest pause", "Milliseconds, now and then up to 1.5 s more"],
+];
+
+// An upgrade's picture: the import's own (the seashell's first frame), the fertilizer's, or the mutation's.
+const pictureOf = (id) => {
+    const [, kind, n] = /^(\D+)(\d*)$/.exec(id);
+    return kind === "import" ? `import:${n === "3" ? "3_0" : n}` : `garden:${kind === "mutation" ? kind : n}`;
+};
+const isImport = ({ id }) => id.startsWith("import");
+
 const GamingAutomationTab = () => {
-    const ids = van.state([]);
     const bits = van.state(null);
     const upgrades = new Map(); // id -> state of the game's row
-    const listNode = div();
-    const reconcile = createStaticRowReconciler(listNode);
+    const page = useAutomationPress();
+    const top = page.group("top", { small: true });
+    const garden = page.group("garden", { nine: true, box: [106, 76] });
+    const imports = page.group("imports", { nine: true });
+    const bought = () => [...garden.things(), ...imports.things()];
+    const body = div(
+        top.node,
+        GroupPart({ title: "Garden", hidden: () => !garden.ids.val.length }, garden.node),
+        GroupPart({ title: "Imports", hidden: () => !imports.ids.val.length }, imports.node)
+    );
 
     const tab = useAutomationTab({
         label: "Gaming automation",
-        cheats: [CHEAT],
-        switchColumn: COLUMNS.on,
+        cheats: [CHEAT, LOOP_CHEAT],
+        apart: [LOOP_CHEAT],
+        shownIn: [body],
         read: async (automation) => {
             const data = await readComputed("automation", "gaming");
+            await page.ready([automationPicture(LOOP_CHEAT), ...data.upgrades.map(({ id }) => pictureOf(id))]);
             picks.sync(automation.gaming);
             saving.sync(automation.gamingSaving);
-            for (const [key, setting] of switches) setting.sync(automation[key]);
+            for (const [key, setting] of [...pauses, ...switches]) setting.sync(automation[key]);
             bits.val = data.bits;
-            reconcile(data.upgrades.map(({ id }) => id).join("|"), () =>
-                data.upgrades.map(({ id, name }) => {
-                    const upgrade = getOrCreateState(upgrades, id, {});
-                    return PickRow({
-                        picks,
-                        id,
-                        name,
-                        save: true,
-                        stopAtTitle: "Stop at level",
-                        detail: () => (upgrade.val.unlocked === false ? "Locked" : ""),
-                        values: [
-                            { name: "Level", text: () => formatNumber(upgrade.val.level ?? 0) },
-                            {
-                                name: "Next level",
-                                quiet: true,
-                                text: () =>
-                                    upgrade.val.maxed
-                                        ? "Max"
-                                        : upgrade.val.unlocked === false
-                                          ? "Locked"
-                                          : costText(upgrade.val.cost ?? 0),
-                            },
-                        ],
-                    });
-                })
-            );
-            for (const upgrade of data.upgrades) getOrCreateState(upgrades, upgrade.id, {}).val = upgrade;
-            ids.val = data.upgrades.map(({ id }) => id);
+            for (const upgrade of data.upgrades)
+                setIfChanged(getOrCreateState(upgrades, upgrade.id, {}), {
+                    ...upgrade,
+                    max: upgrade.maxed ? upgrade.level : null,
+                });
+            top.show([gamingLoop()]);
+            garden.show(data.upgrades.filter((upgrade) => !isImport(upgrade)).map(upgradeThing));
+            imports.show(data.upgrades.filter(isImport).map(upgradeThing));
         },
     });
-    const [automation] = tab.entries;
-    // Switching an upgrade on switches Gaming on too (now and at start), in the same save; after every save the tab
-    // reads the game again.
-    const picks = createAutomationPicks("gaming", { cheat: CHEAT, entry: automation, afterSave: tab.afterSave });
+    const [automation, loop] = tab.entries;
+    // After every save the tab reads the game again.
+    const picks = createAutomationPicks("gaming", { entry: automation, afterSave: tab.afterSave });
+    const settingOf = ([key]) => [key, createAutomationSetting(key, { afterSave: tab.afterSave })];
     const saving = createAutomationSetting("gamingSaving", { afterSave: tab.afterSave });
-    const switches = new Map(
-        SWITCHES.map(([key]) => [key, createAutomationSetting(key, { afterSave: tab.afterSave })])
-    );
+    const switches = new Map(SWITCHES.map(settingOf));
+    const pauses = new Map(PAUSES.map(settingOf));
+    const things = pickThings({ picks, tab, save: true });
+
+    const upgradeThing = ({ id, name }) =>
+        things.upgrade({
+            id,
+            name,
+            picture: pictureOf(id),
+            scale: id === "mutation" ? 3 : null, // a small file, drawn as big as the others
+            state: upgrades.get(id),
+            price: (cost) => `${costText(cost)} bits`,
+        });
+    const gamingLoop = () =>
+        automationThing({
+            entry: loop,
+            onSwitched: tab.readSwitches,
+            search: "sprinkler squirrel shovel nuggets pause delay",
+            lines: () =>
+                PAUSES.map(([key, word, note]) =>
+                    SettingField({ setting: pauses.get(key), word, thing: "Gaming Loop", note, max: 60_000 })
+                ),
+        });
 
     const bulk = usePicksBulk({
-        targets: () => [[picks, ids.val]],
-        // With every upgrade on it still has work while Gaming is off now or at start: switching it on.
-        done: (on, total) => on === total && Boolean(automation.val?.on) && tab.atStart(CHEAT),
-        words: ["Gaming upgrade", "Gaming upgrades"],
+        targets: () => [[things.picks, bought().map(({ id }) => id)]],
+        words: WORDS,
         waiting: tab.waiting,
         loading: () => tab.loading.val,
     });
-    const busy = () => tab.loading.val || bulk.busy();
 
     tab.load();
 
-    return AutomationPage({
+    return AutomationPress({
+        page,
         title: "Gaming",
-        page: "automation.gaming",
         description: "Buys switched-on upgrades with bits. While Gaming is open, it also harvests and digs.",
         total: AutomationStats(() => (bits.val === null ? [] : [[heldText(bits.val), "bits"]])),
-        columns: COLUMNS,
-        bulk,
+        what: "Gaming upgrades",
+        name: "Gaming upgrade",
+        views: [
+            {
+                tab,
+                bulk,
+                word: (n) => WORDS[n === 1 ? 0 : 1],
+                things: bought,
+                settings: [
+                    SavingField({ setting: saving, thing: "Gaming" }),
+                    ...SWITCHES.map(([key, word, note]) =>
+                        SettingSwitch({ setting: switches.get(key), word, thing: "Gaming", note })
+                    ),
+                ],
+                resave: picks.resave,
+            },
+        ],
+        body,
         state: { loading: tab.loading, error: tab.error },
         load: tab.load,
-        busy,
-        notices: Said({ said: tab.waiting.over(bulk.said), className: "said--line" }),
-        what: "Gaming upgrades",
-        body: [
-            AccountSection({
-                title: "Settings",
-                body: [
-                    tab.switches,
-                    ...SWITCHES.map(([key, name, detail]) => {
-                        const setting = switches.get(key);
-                        const field = setting.get();
-                        return AccountToggleRow({
-                            words: ["On", "Off"],
-                            info: div(
-                                { class: "account-row__name-group" },
-                                span({ class: "account-row__name" }, name),
-                                detail ? div({ class: "automation-pick__detail" }, detail) : null
-                            ),
-                            name,
-                            checked: () => Boolean(field.value.val),
-                            write: (next) => setting.set(null, next, tab.waiting.onLate),
-                        });
-                    }),
-                    SettingRow({
-                        setting: saving,
-                        name: "While saving",
-                        title: "% of goal",
-                        detail: SAVING_DETAIL,
-                        column: COLUMNS.stopAt,
-                    }),
-                ],
-            }),
-            COLUMNS.head("Upgrades"),
-            listNode,
-        ],
+        busy: bulk.busy,
+        clear: things.clear,
     });
 };
 
@@ -161,7 +167,7 @@ export default definePage({
     id: "automation.gaming",
     world: "automation",
     system: "Gaming",
-    description: "Gaming upgrades bought with bits, each up to its stop-at; harvesting and digging.",
+    description: "Gaming upgrades bought with bits, each up to its stop-at; harvesting, digging and the Gaming Loop.",
     keywords: [
         "Autobuy",
         "Auto buy",
@@ -171,7 +177,13 @@ export default definePage({
         "Imports",
         "Harvest",
         "Dig",
+        "Gaming Loop",
+        "Sprinkler",
+        "Squirrel",
+        "Shovel",
         "Nuggets",
+        "Pause",
+        "Delay",
         "Stop at",
         "Save for it",
     ],

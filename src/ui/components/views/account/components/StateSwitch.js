@@ -1,9 +1,71 @@
 import van from "../../../../vendor/van-1.6.0.js";
-import { captureGesture } from "../../../../services/changeLog.js";
-import { SUCCESS_MS, saveFailureReason } from "../autoSave.js";
+import { captureGesture, lastUndone } from "../../../../services/changeLog.js";
+import { SUCCESS_MS, isMaybeSaved, saveFailureReason } from "../autoSave.js";
 import { joinClasses, resolveValue } from "../accountShared.js";
 
 const { input, label, span } = van.tags;
+
+// What one switch is saving, by the `failed` its page keeps for it: a tile's circle and the switch on the right are two
+// ways to press the same one.
+const inHand = new WeakMap();
+
+/**
+ * The saves of a switch's flips: `ask(on)` saves the newest one, `pending` what is asked for while saves run (null once
+ * they settle). StateSwitch says the rest. `ask` resolves to false where a save that ran already takes the flip along.
+ */
+export const useFlips = ({ checked, onFlip, failed }) => {
+    if (!inHand.has(failed))
+        inHand.set(failed, {
+            pending: van.state(null),
+            own: van.state(null),
+            timer: null,
+            saving: false,
+            wanted: null,
+        });
+    const hand = inHand.get(failed);
+    const { pending, own } = hand;
+    const isOn = () => Boolean(resolveValue(checked));
+    const ask = async (next) => {
+        // The newest flip, with the click that made it (so its save is named after this switch even when it waits).
+        hand.wanted = { on: next, inGesture: captureGesture() };
+        pending.val = next;
+        if (hand.saving) return false; // the save running now picks up the newest flip when it ends
+        hand.saving = true;
+        let unread = false;
+        try {
+            while (hand.wanted !== null && (unread || hand.wanted.on !== isOn())) {
+                const { on, inGesture } = hand.wanted;
+                hand.wanted = null;
+                failed.val = null;
+                clearTimeout(hand.timer);
+                own.val = "loading";
+                let outcome;
+                try {
+                    outcome = await inGesture(() => onFlip(on));
+                } catch (error) {
+                    outcome = { ok: false, error };
+                }
+                if (outcome?.ok === false && outcome.error)
+                    failed.val = {
+                        reason: saveFailureReason(outcome.error),
+                        action: outcome.error.action,
+                        on: isOn(),
+                    };
+                unread = Boolean(outcome?.error?.unread);
+                own.val = outcome?.ok ? "success" : null;
+                if (own.val === "success") hand.timer = setTimeout(() => (own.val = null), SUCCESS_MS);
+            }
+            // A newer flip the game already holds: the player took the failed one back, so it isn't said.
+            if (hand.wanted !== null) failed.val = null;
+        } finally {
+            hand.saving = false;
+            hand.wanted = null;
+            pending.val = null;
+        }
+        return true;
+    };
+    return { isOn, pending, own, ask };
+};
 
 /**
  * The one on/off control: a switch with the game's own word for the state beside it (Owned / Not owned,
@@ -13,7 +75,7 @@ const { input, label, span } = van.tags;
  * once the save ends, the switch saves the newest flip if the game doesn't already hold it.
  *
  * A failed save says why in place of the words (the reason is read out too) until the next flip, or until the game
- * first holds something else (a bulk action or a refresh changed it); `onFlip` reports one by throwing or by returning
+ * first holds something else (a bulk action or a refresh changed it) or that save is undone; `onFlip` reports one by throwing or by returning
  * `{ ok: false, error }` (what `useWriteStatus().run` and `useAutoSave` return). With `error.unread` (no answer, and the
  * game couldn't be read after it) what `checked` says may be old, so a flip made meanwhile is always saved.
  *
@@ -50,62 +112,26 @@ export const StateSwitch = ({
     title = null,
     className = "",
 }) => {
-    const isOn = () => Boolean(resolveValue(checked));
+    const { isOn, pending, own, ask } = useFlips({ checked, onFlip, failed });
     // The last failed save's reason and the state the game held then. It goes for good the first time the game holds
     // something else, so a later change back doesn't bring an old failure back.
     const failure = () => {
         const record = failed.val;
         if (!record || record.gone) return "";
-        if (record.on !== isOn()) record.gone = true;
+        const isUndone = Boolean(record.action) && lastUndone.val?.id === record.action;
+        if (isUndone || record.on !== isOn()) record.gone = true;
         return record.gone ? "" : record.reason;
     };
-    // The newest flip asked for while saves run (null once they settle): the box shows it, not the state in between.
-    const pending = van.state(null);
-    const own = van.state(null);
-    let ownTimer = null;
-    let saving = false;
-    let wanted = null;
     const box = input({
         type: "checkbox",
         role: "switch",
         "aria-label": name,
         ...(rowField ? { "data-row-field": "" } : {}),
+        // The newest flip asked for while saves run, not the state in between.
         checked: () => pending.val ?? isOn(),
         disabled: () => Boolean(resolveValue(disabled)),
         onchange: async (e) => {
-            // The newest flip, with the click that made it (so its save is named after this switch even when it waits).
-            wanted = { on: e.target.checked, inGesture: captureGesture() };
-            pending.val = wanted.on;
-            if (saving) return; // the save running now picks up the newest flip when it ends
-            saving = true;
-            let unread = false;
-            try {
-                while (wanted !== null && (unread || wanted.on !== isOn())) {
-                    const { on, inGesture } = wanted;
-                    wanted = null;
-                    failed.val = null;
-                    clearTimeout(ownTimer);
-                    own.val = "loading";
-                    let outcome;
-                    try {
-                        outcome = await inGesture(() => onFlip(on));
-                    } catch (error) {
-                        outcome = { ok: false, error };
-                    }
-                    if (outcome?.ok === false && outcome.error)
-                        failed.val = { reason: saveFailureReason(outcome.error), on: isOn() };
-                    unread = Boolean(outcome?.error?.unread);
-                    own.val = outcome?.ok ? "success" : null;
-                    if (own.val === "success") ownTimer = setTimeout(() => (own.val = null), SUCCESS_MS);
-                }
-                // A newer flip the game already holds: the player took the failed one back, so it isn't said.
-                if (wanted !== null) failed.val = null;
-            } finally {
-                saving = false;
-                wanted = null;
-                pending.val = null;
-                box.checked = isOn();
-            }
+            if (await ask(e.target.checked)) box.checked = isOn();
         },
     });
     return label(
@@ -115,15 +141,17 @@ export const StateSwitch = ({
                     "toggle-switch state-switch",
                     isOn() ? "is-on" : "",
                     failure() ? "is-failed" : "",
+                    pending.val !== null ? "is-saving" : "",
                     className
                 ),
             title: () => failure() || resolveValue(title) || "",
         },
-        span({ class: "state-switch__words" }, () =>
+        span({ class: "state-switch__words", "data-name": Array.isArray(words) ? words[0] : null }, () =>
             failure() ? failure() : typeof words === "function" ? words() : words[isOn() ? 0 : 1]
         ),
         span({ class: "account-write-feedback", role: "status" }, () => {
-            if (failure()) return `Not saved: ${failure()}`;
+            // "It may have saved." says on its own what isn't known.
+            if (failure()) return isMaybeSaved(failure()) ? failure() : `Not saved: ${failure()}`;
             const state = ownStatus ? own.val : resolveValue(status);
             return state === "loading" ? "Saving…" : state === "success" ? "Saved" : "";
         }),

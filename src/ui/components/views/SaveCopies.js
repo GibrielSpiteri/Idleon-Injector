@@ -1,30 +1,35 @@
 /**
- * History › Save copies (#32): the copies of the save the injector keeps (one per cloud save), as a timeline. Each line
- * is one copy of the character in play: its time and what changed since the copy before it ("Cards, Stamps, 3 more"),
- * grouped by day, today's open. Other characters' copies wait in one folded group at the end.
+ * History › Backups (#32): the copies of the save the injector keeps (one per cloud save), as a timeline. Each line is one
+ * backup of the character in play: its time and what changed since the one before it ("Cards, Stamps and 3 more"), grouped
+ * by day, today's open. Other characters' backups wait in one folded group at the end.
  *
- * Opening a copy compares it with the save now, one line per save key, the values the game moves by itself in one
- * closed line. Restore puts a key's values back, Restore all all of them. A restore is a fork, not an undo: the
- * injector copies the save first ("Before restore") and after ("Restored from 18:36"), and going back is restoring
- * "Before restore" like any other copy.
+ * A picked backup is compared, beside the list (detailSide.js), with the save now: "Go back to this" on top puts all of it
+ * back, and under it stands what is different, one line per save key with its own Put back, the values the game moves by
+ * itself in one closed line. Going back is a fork, not an undo: the injector copies the save first ("Before restore") and
+ * after ("Restored from 18:36"), and returning is going back to "Before restore" like any other backup.
  */
 import van from "../../vendor/van-1.6.0.js";
+import { ago } from "../../utils/numberFormat.js";
 import store from "../../state/store.js";
 import { VIEWS } from "../../state/constants.js";
 import { Icons } from "../../assets/icons.js";
-import { compareSaveCopy, fetchCopiesSince, fetchSaveCopies, restoreSaveCopy } from "../../services/api.js";
+import { compareSaveCopy, fetchCopiesSince, fetchSaveCopies, readCList, restoreSaveCopy } from "../../services/api.js";
 import { AccountTabHeader } from "./account/components/AccountTabHeader.js";
 import { AccountRow } from "./account/components/AccountRow.js";
 import { ListPanel } from "./account/tabShared.js";
 import { NO_CHARACTER, readCharacterInPlay } from "./account/accountShared.js";
 import { clearCaches } from "./account/undo.js";
 import { EmptyState } from "../EmptyState.js";
-import { SHOWN, shown } from "./History.js";
+import { listsFor, wordsOf } from "../../services/changeWords.js";
+import { SHOWN } from "./History.js";
+import { keyName, keysText, placeName } from "./saveKeyNames.js";
+import { beside, usePicked } from "./detailSide.js";
+import { changesVersion } from "../../services/changeLog.js";
+import { brokeWords } from "./saveProblems.js";
 import {
     CompareBody,
     CopyLine,
     DayList,
-    ago,
     byDay,
     copies,
     copyName,
@@ -34,94 +39,30 @@ import {
     keepInView,
 } from "./copyShared.js";
 
-const { div, span, button } = van.tags;
+const { div, span, button, p } = van.tags;
 
 export { copyName };
 
 const values = (n) => `${n} ${n === 1 ? "value" : "values"}`;
 
-// The game's names for the save keys a player changes, as the menu names their systems; any other key is split at
-// its capitals ("AchieveReg" → "Achieve reg").
-// ponytail: the keys players touch most; a key missing here still reads, only less nicely.
-const KEY_NAMES = {
-    AnvilPA: "Anvil production",
-    AnvilPAstats: "Anvil stats",
-    ArcadeUpg: "Arcade Shop",
-    Atoms: "Atom Collider",
-    BribeStatus: "Bribes",
-    CauldronBubbles: "Bubbles",
-    CauldronInfo: "Cauldrons",
-    CauldronP2W: "Pay 2 Win",
-    ChestMap: "Storage items",
-    ChestQuantity: "Storage amounts",
-    CogMap: "Cogs",
-    CurrenciesOwned: "Currencies",
-    Dream: "Equinox",
-    EquipmentMap: "Equipment",
-    Exp0: "EXP",
-    FarmCrop: "Crops",
-    FarmPlot: "Farming plots",
-    FarmRank: "Farming ranks",
-    FarmUpg: "Farming upgrades",
-    ForgeItemQuantity: "Forge",
-    GemItemsPurchased: "Gem shop",
-    GemsOwned: "Gems",
-    GemsPacksPurchased: "Gem packs",
-    ServerGemsReceived: "Gems received",
-    Holes: "Hole",
-    ItemMap: "Inventory items",
-    ItemQuantity: "Inventory amounts",
-    KRbest: "Killroy",
-    Lab: "Laboratory",
-    Lv0: "Levels",
-    MoneyBANK: "Money bank",
-    Ninja: "Sneaking",
-    OptionsListAccount: "Account options",
-    PetsStored: "Stored pets",
-    PlayerDATABASE: "Other characters",
-    PostOfficeInfo: "Post Office",
-    PrayersActive: "Prayers in use",
-    PrayersUnlocked: "Prayers",
-    Printer: "3D Printer",
-    QuestComplete: "Quests",
-    SaltLick: "Salt Lick",
-    ShrineInfo: "Shrines",
-    SkillLevels: "Talents",
-    Spelunk: "Spelunking",
-    StampLevel: "Stamps",
-    StampLevelMAX: "Stamp max levels",
-    StarSignProg: "Star sign progress",
-    StarSignsUnlocked: "Star Signs",
-    StatueG: "Statue tiers",
-    StatueLevels: "Statues",
-    Summon: "Summoning",
-    Sushi: "Sushi Station",
-    Territory: "Pet territory",
-    Tess: "Tesseract",
-    TotemInfo: "Worship",
-    TowerInfo: "Construction",
-    UpgVault: "Upgrade Vault",
-    WeeklyBoss: "Weekly Bosses",
-};
-export const keyName = (key) =>
-    KEY_NAMES[key] ?? key.replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/ (\w)/g, (_, c) => ` ${c.toLowerCase()}`);
-
-/** What changed since the copy before, as a line says it: "Cards, Stamps, 3 more". */
+/** What changed since the backup before, as a line says it: "Cards, Stamps and 3 more". */
 const sinceText = (since) => {
+    if (since === null) return "Can't be read";
     if (!since) return "";
-    if (since.first) return "Oldest copy";
-    const names = [...new Set(since.keys.map(({ key }) => keyName(key)))];
-    if (!names.length) return since.itself ? "Game's own progress" : "Same as before";
-    return names.length <= 3 ? names.join(", ") : `${names[0]}, ${names[1]}, ${names.length - 2} more`;
+    if (since.first) return "Oldest backup";
+    if (since.keys.length) return keysText(since.keys.map(({ key }) => key));
+    return since.itself ? "Only what the game does by itself" : "Same as before";
 };
 
-/** What a restore's own copy says in the list; "" for a copy of a cloud save. */
+/** What a restore's or a fix's own copy says in the list; "" for a copy of a cloud save. */
 export const labelText = (label) =>
     label?.kind === "before"
         ? "Before restore"
-        : label?.kind === "restored"
-          ? `Restored from ${label.from ? copyName(label.from) : "a copy"}`
-          : "";
+        : label?.kind === "fix"
+          ? "Before fix"
+          : label?.kind === "restored"
+            ? `Restored from ${label.from ? copyName(label.from) : "a backup"}`
+            : "";
 
 /**
  * Put back a copy's selected values ("all" or paths from the compare), on the copy's character only. Resolves to the
@@ -136,16 +77,45 @@ export const restoreCopy = async (copy, select) => {
             .filter((result) => result.ok || result.error === "Write mismatch")
             .map((result) => result.path.replace(/^gga\./, ""))
     );
+    changesVersion.val++; // a line about what a change broke looks again
     return { ...answer, warning: cleared ? null : "Restored. Totals may be off. Refresh." };
+};
+
+// An item is its code, its amount and its stats, each in a list of its own: one line, put back together. An item without its
+// amount breaks the game's item bar, and one with another's stats keeps those.
+const ONE_LINE = {
+    ItemQuantity: "InventoryOrder",
+    ItemMap: "InventoryOrder",
+    LockedSlots: "InventoryOrder",
+    ChestQuantity: "ChestOrder",
+    ChestMap: "ChestOrder",
+    InvStorageUsed: "ChestOrder",
+    EquipmentQuantity: "EquipmentOrder",
+    EquipmentMap: "EquipmentOrder",
+    ObolEquippedMap: "ObolEquippedOrder",
+    ObolInventoryOrder: "ObolEquippedOrder",
+    ObolInventoryMap: "ObolEquippedOrder",
+    CogMap: "CogOrder",
+};
+const ITEM_LINES = new Set(Object.values(ONE_LINE));
+const inLines = (groups) => {
+    const lines = new Map();
+    for (const { key, changes } of groups) {
+        const line = ONE_LINE[key] ?? key;
+        lines.set(line, [...(lines.get(line) ?? []), ...changes]);
+    }
+    return [...lines].map(([key, changes]) => ({ key, changes }));
 };
 
 /** The compare's lines: the player's own changes by key, and the values the game moved by itself by key. */
 const sortGroups = (groups) => {
     const own = [];
     const itself = [];
-    for (const { key, changes } of groups) {
-        const mine = changes.filter((change) => !change.onItsOwn);
-        const moved = changes.filter((change) => change.onItsOwn);
+    for (const { key, changes } of inLines(groups)) {
+        let mine = changes.filter((change) => !change.onItsOwn);
+        let moved = changes.filter((change) => change.onItsOwn);
+        // Items whose amounts moved by themselves (loot): the amounts go back with the items.
+        if (mine.length && ITEM_LINES.has(key)) [mine, moved] = [changes, []];
         if (mine.length) own.push({ key, changes: mine });
         if (moved.length) itself.push({ key, changes: moved });
     }
@@ -157,26 +127,36 @@ const keptBecause = (changes) => {
     if (changes.some((change) => change.restorable)) return "";
     if (changes.some((change) => change.gemsBought)) return "Gems bought since";
     if (changes.every((change) => change.neverRestored)) return "The game keeps count";
+    if (changes.some((change) => change.newer)) return "From a game update";
     return "Can't be restored";
 };
 
-// Where a value sits under its key, without the game's map wrapper: "Cards[0].h.mob0" → "0 › mob0".
-const placeIn = (path, key) =>
-    path
-        .slice(key.length)
-        .split(/[.[\]]+/)
-        .filter((part) => part && part !== "h")
-        .join(" › ");
+// What the values' names are read from: the cheat list and the game's own lists (changeWords.js), kept once read.
+const lists = {};
+const readLists = async (groups) => {
+    const paths = groups.flatMap(({ changes }) => changes.map(({ path }) => ({ path })));
+    await Promise.all(
+        listsFor(paths)
+            .filter((name) => !lists[name])
+            .map(async (name) => (lists[name] = (await readCList(name).catch(() => null)) ?? undefined))
+    );
+};
 
-/** One value: where it sits, the copy's value (what Restore puts back), and the value now, smaller. */
+/** One value: what it is, the backup's value (what Put back brings), and the value now, smaller. */
 const Value = (change, key, markKept) => {
-    const copy = shown(change.copy);
-    const now = shown(change.now);
+    const missing = change.now === undefined;
+    const words = wordsOf(
+        { path: change.path, hasBefore: true, before: change.copy, after: change.now },
+        { ...lists, cheats: store.data.cheats ?? [] }
+    );
     return div(
         { class: `save-value ${change.restorable ? "" : "is-kept"}` },
-        span({ class: "save-value__place", title: change.path }, placeIn(change.path, key) || keyName(key)),
-        span({ class: "save-value__copy", title: copy.full }, copy.text),
-        span({ class: "save-value__now", title: now.full }, `now ${now.text}`),
+        span({ class: "save-value__place" }, words.name || placeName(change.path)),
+        span(
+            { class: "save-value__copy" },
+            change.gone ? "None" : (words.before ?? (words.after === null ? "Different" : ""))
+        ),
+        span({ class: "save-value__now" }, missing ? "now none" : words.after === null ? "" : `now ${words.after}`),
         span({ class: "save-value__kept" }, markKept && !change.restorable ? "kept" : "")
     );
 };
@@ -235,15 +215,21 @@ const OpenerRow = ({ name, note, open, controls = null, rowClass = "", body }) =
 const CopyBody = (copy, onRestored) => {
     const restore = async (select, name) => {
         const what = name === "all" ? "everything" : keyName(name);
-        const { ok, results, before, afterError, warning } = await restoreCopy(copy, select);
+        const { ok, results, stayed, before, afterError, cloudSaved, broken, warning } = await restoreCopy(
+            copy,
+            select
+        );
         const missed = results.filter((entry) => !entry.ok).length;
+        const still = stayed.length ? ` Still different: ${keysText(stayed.map(({ key }) => key))}.` : "";
+        const broke = brokeWords(broken);
+        const done = still && name === "all" ? "Restored." : `Restored ${what}.`;
         const text = !before
-            ? "Already the same."
+            ? still.trim() || "Already the same."
             : results.some((entry) => entry.error === "changed since")
               ? "Gems came in just now. Try again."
               : missed === results.length
                 ? "Couldn't restore. Try again."
-                : `${missed ? `${missed} of ${results.length} not restored. ` : ""}${warning ?? `Restored ${what}.`} “Before restore” on top undoes it.${afterError ? " Its copy after couldn't be saved." : ""}`;
+                : `${warning ?? done}${still}${broke && ` ${broke}`} “Before restore” on top undoes it.${afterError ? " Its copy after couldn't be saved." : ""}${cloudSaved === false ? " Not saved yet: keep the game open." : ""}`;
         return { text, refused: !ok };
     };
 
@@ -268,8 +254,9 @@ const CopyBody = (copy, onRestored) => {
 
     return CompareBody({
         read: async () => {
-            const { groups } = await compareSaveCopy(copy.id);
-            return { groups };
+            const { groups, otherGame } = await compareSaveCopy(copy.id);
+            await readLists(groups);
+            return { groups, otherGame };
         },
         failedText: (error) =>
             /taken while playing/.test(error?.message ?? "")
@@ -278,17 +265,24 @@ const CopyBody = (copy, onRestored) => {
         readingText: "Reading the save…",
         isSame: ({ groups }) => !groups.some((group) => group.changes.length),
         sameText: "Same as your save now.",
-        lines: ({ groups }, restoreButton, openState) => {
-            const { own, itself } = sortGroups(groups);
+        lines: ({ groups, otherGame }, restoreButton, openState) => {
+            const { own: differs, itself } = sortGroups(groups);
+            // What can be put back first, then what stays as it is.
+            const stays = ({ changes }) => Boolean(keptBecause(changes));
+            const own = [...differs.filter((group) => !stays(group)), ...differs.filter(stays)];
             const moved = itself.reduce((sum, group) => sum + group.changes.length, 0);
             return div(
                 { class: "save-copy__keys" },
+                otherGame
+                    ? p({ class: "save-copy__note" }, "From another game version. What the update added stays.")
+                    : null,
+                p({ class: "save-copy__heading" }, "Different now"),
                 ...(own.length
                     ? own.map((group) => keyRow(group, "", restoreButton, openState))
-                    : [div({ class: "save-copy__note" }, "Only the game's own progress differs.")]),
+                    : [div({ class: "save-copy__note" }, "Only what the game does by itself.")]),
                 itself.length
                     ? OpenerRow({
-                          name: "Game's own progress",
+                          name: "What the game does by itself",
                           note: values(moved),
                           open: openState("\u0000itself"),
                           rowClass: "save-key is-itself",
@@ -303,7 +297,9 @@ const CopyBody = (copy, onRestored) => {
         },
         canRestore: ({ groups }) => groups.some((group) => group.changes.some((change) => change.restorable)),
         restore,
+        allQuestion: `Put your whole save back to ${copyName(copy.time)}?`,
         allTitle: `Put back every value as it was at ${hhmm(copy.time)}`,
+        allNote: "Your save now is kept first, as “Before restore” on top.",
         onRestored,
     });
 };
@@ -312,9 +308,9 @@ const CopyBody = (copy, onRestored) => {
  * One copy in the timeline: its time, what changed since the copy before, and on the right how long ago (today) or
  * what a restore's copy is. A copy of another character names the character and its day instead, and doesn't open.
  */
-const CopyRow = (copy, active, openId, since, onRestored) => {
+const CopyRow = (copy, active, picked, since, onRestored) => {
     const mine = () => active.val !== null && copy.character === active.val;
-    const isOpen = () => openId.val === copy.id && mine();
+    const isOpen = () => picked.is(copy.id) && mine();
     return CopyLine({
         copy,
         what: () => (active.val === null || mine() ? sinceText(since.val) : copy.character),
@@ -324,7 +320,8 @@ const CopyRow = (copy, active, openId, since, onRestored) => {
                 ? labelText(copy.label) || (isToday(copy.time) ? ago(copy.time) : "")
                 : dayName(copy.time),
         isOpen,
-        toggle: () => (openId.val = isOpen() ? null : copy.id),
+        toggle: (event) => picked.press(copy.id, event),
+        keep: picked.keep,
         body: () => CopyBody(copy, onRestored),
         opens: mine,
         other: () => !mine(),
@@ -337,7 +334,7 @@ export const SaveCopies = () => {
     const warning = van.state("");
     const count = van.state(0);
     const active = van.state(null);
-    const openId = van.state(null);
+    const picked = usePicked("The picked backup", "Pick one to see what's different now.");
 
     // What changed in each copy since the one before, asked for a group's copies when it opens, newest first.
     const sinceOf = new Map(); // id -> state: undefined until asked, then the answer (null when unreadable)
@@ -387,9 +384,12 @@ export const SaveCopies = () => {
             groups,
             (copy) => {
                 sinceOf.set(copy.id, van.state(undefined));
-                return CopyRow(copy, active, openId, sinceOf.get(copy.id), () => void load());
+                return CopyRow(copy, active, picked, sinceOf.get(copy.id), () => void load());
             },
-            (id) => sinceOf.delete(id)
+            (id) => {
+                sinceOf.delete(id);
+                if (picked.openId.val === id) picked.openId.val = null;
+            }
         );
     };
 
@@ -407,15 +407,16 @@ export const SaveCopies = () => {
             if (ticket !== newest) return;
             active.val = inPlay;
             // A restore's two copies go on top: the open copy stays where it is on screen, under the pointer.
-            const openRow = days.rows.get(openId.val);
+            const openRow = days.rows.get(picked.openId.val);
             const wasAt = openRow?.getBoundingClientRect().top;
             sync(saved.copies);
-            keepInView(openRow, wasAt);
+            // Beside the list the detail stays where it is by itself.
+            if (!beside.val) keepInView(openRow, wasAt);
             count.val = saved.copies.length;
             warning.val = saved.warning ?? "";
             failed.val = "";
         } catch (error) {
-            if (ticket === newest) failed.val = error?.message || "Couldn't read the copies. Try again.";
+            if (ticket === newest) failed.val = error?.message || "Couldn't read the backups. Try again.";
         } finally {
             if (ticket === newest) loaded.val = true;
         }
@@ -425,7 +426,7 @@ export const SaveCopies = () => {
     // what an open compare shows, so it closes.
     van.derive(() => {
         if (store.app.activeTab !== VIEWS.SAVE_COPIES.id) return;
-        openId.val = null;
+        picked.openId.val = null;
         void load();
     });
 
@@ -436,8 +437,8 @@ export const SaveCopies = () => {
             div(
                 { class: "account-sub-tab-pane active history-pane save-copies-page" },
                 AccountTabHeader({
-                    title: "Save copies",
-                    description: "A copy of your save at every cloud save.",
+                    title: "Backups",
+                    description: "Something broke? Go back to an earlier save.",
                 }),
                 () =>
                     warning.val
@@ -449,14 +450,18 @@ export const SaveCopies = () => {
                         : span(),
                 () =>
                     failed.val
-                        ? EmptyState({ failed: true, title: "Couldn't read the copies", subtitle: failed.val })
+                        ? EmptyState({ failed: true, title: "Couldn't read the backups", subtitle: failed.val })
                         : loaded.val && !count.val
                           ? EmptyState({
-                                title: "No copies yet",
+                                title: "No backups yet",
                                 subtitle: "Each cloud save leaves one here.",
                             })
                           : span(),
-                div({ class: "save-copies__panel", hidden: () => !count.val }, ListPanel({ body: days.list }))
+                div(
+                    { class: "save-copies__panel", hidden: () => !count.val },
+                    ListPanel({ body: days.list }),
+                    picked.side
+                )
             )
         )
     );

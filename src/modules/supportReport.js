@@ -19,7 +19,7 @@ const LINE = 300;
 const errors = []; // oldest first: { time, text, frame, count }
 const commands = []; // oldest first: { time, command, action }
 
-/** A red error from the game's console; the same one again moves to the end and counts. */
+/** A red error from the game's console; the same one again moves to the end and counts. True for a new one. */
 function noteGameError(text, frame = "") {
     // Whole: the report cuts each line after it takes names out, so a name never ends up half cut and unmatched.
     text = String(text).split("\n")[0];
@@ -33,6 +33,7 @@ function noteGameError(text, frame = "") {
     error.count++;
     errors.push(error);
     if (errors.length > KEPT) errors.shift();
+    return at < 0;
 }
 
 /** A cheat command run from the console window or the menu; `on` when the menu set a switch rather than flipped it. */
@@ -110,7 +111,12 @@ function changeLine(action, characterOf) {
         one && typeof one.after === "number" && (!one.hasBefore || typeof one.before === "number")
             ? `${one.hasBefore ? one.before : "nothing"} → ${one.after}`
             : plural(entries.length, "value");
-    const undone = entries.length && entries.every((entry) => entry.undone) ? ", undone" : "";
+    const undone =
+        entries.length && entries.every((entry) => entry.undone)
+            ? ", undone"
+            : entries.some((entry) => entry.unsure || entry.waiting)
+              ? ", the game didn't answer"
+              : "";
     return `${hhmm(action.time)} ${what}: ${values}${who.length === 1 ? ` (${who[0]})` : ""}${undone}`;
 }
 
@@ -142,6 +148,10 @@ function buildReport(data) {
         data.target === "web" ? "Web" : "Steam",
         game?.gameVersion !== undefined && game?.gameVersion !== null ? `Game version ${game.gameVersion}` : null,
         game && !game.error ? (at < 0 ? "No character in play" : `Character ${at + 1} of ${players.length}`) : null,
+        // The same quiet line the Support page shows (#411).
+        game?.shadowban
+            ? `Shadowban on${game.shadowban.why.length ? ` (${game.shadowban.why.join(", ")})` : ""}`
+            : null,
     ].filter(Boolean);
 
     const problems = game?.error

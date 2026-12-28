@@ -23,8 +23,10 @@ defineCheat({
         { name: "shops", message: "buy switched-on town shop items into the chest with chest coins" },
         { name: "gemshop", message: "buy switched-on daily and weekly gem shop items, each up to its amount" },
         { name: "orion", message: "buy switched-on Orion upgrades with feathers" },
-        { name: "poppy", message: "buy switched-on Poppy upgrades with fish while her menu is open" },
-        { name: "tarpit", message: "buy switched-on Tar Pit upgrades with tartar fish while Poppy's menu is open" },
+        {
+            name: "poppy",
+            message: "land Poppy's catches, play her shiny catch and buy switched-on Poppy and Tar Pit upgrades",
+        },
         { name: "bubbles", message: "raise switched-on alchemy bubbles with their materials or particles" },
         {
             name: "construction",
@@ -37,6 +39,10 @@ defineCheat({
         { name: "dailygifts", message: "claim today's daily gift box and open unopened ones, as switched on" },
         { name: "refinery", message: "claim the full bars of switched-on salts so they rank up" },
         { name: "gaming", message: "harvest a full garden, dig and buy switched-on Gaming upgrades with bits" },
+        {
+            name: "gamingloop",
+            message: "press Harvest All, the shovel, the squirrel and the sprinkler in turn while the garden is open",
+        },
         { name: "sneaking", message: "buy switched-on Ninja Knowledge upgrades with jade coins" },
         { name: "summoning", message: "buy switched-on summoning board upgrades with essence" },
         {
@@ -47,6 +53,7 @@ defineCheat({
             name: "fountain",
             message: "claim the W5 Fountain's full coin stacks and buy switched-on Fountain upgrades with coins",
         },
+        { name: "advicefish", message: "buy switched-on Advice Fish upgrades with the character's coins" },
         { name: "bubba", message: "buy switched-on Bubba upgrades with meat once the run's gift is picked" },
         { name: "grimoire", message: "buy switched-on Grimoire upgrades with bones" },
         { name: "compass", message: "buy switched-on Compass upgrades the Compass shows with dust" },
@@ -57,7 +64,15 @@ defineCheat({
             message:
                 "buy switched-on Royal Armory upgrades with royal resources and roll switched-on statues with parchments",
         },
+        {
+            name: "outposts",
+            message: "collect every resource node with your depots and spend outpost points on switched-on upgrades",
+        },
         { name: "traps", message: "claim done critter traps with whoever is in play, as the Trapper Drone does" },
+        {
+            name: "farming",
+            message: "grow every crop you found up to your top GMO upgrade's goal, then your picked crop on every plot",
+        },
     ],
     config: {
         // On: switching Pets on pulls the daily free pet, which is what it's for.
@@ -108,6 +123,15 @@ defineCheat({
             description:
                 "Automation: Summoning Autoplay first places units only along the top lane, letting enemies hit your base until those near it could bring it to 1 HP (half in Gambit, not in Bishop), for up to 60 s, as Seeing Red raises the damage of units placed after, then plays as usual.",
         },
+        gamingLoopDelayMin: {
+            default: 200,
+            description: "Automation: Gaming Loop's shortest pause after a press, in ms.",
+        },
+        gamingLoopDelayMax: {
+            default: 550,
+            description:
+                "Automation: Gaming Loop's longest usual pause after a press, in ms; now and then it pauses up to 1.5 s longer.",
+        },
         shops: {
             default: [],
             description:
@@ -132,11 +156,13 @@ defineCheat({
             description: `Automation: Poppy upgrades to buy, { id: row, on, stopAt, save }; stopAt is a level, ${SAVE}.`,
         },
         poppySaving: saving("Poppy"),
-        tarpit: {
+        // The Tar Pit is Poppy's second list. It was "tarpit" while the Tar Pit was an automation of its own (3.0): the
+        // new name tells a config that has been moved over from one that hasn't (configManager.js).
+        poppyTarpit: {
             default: [],
             description: `Automation: Tar Pit upgrades to buy, { id: row, on, stopAt, save }; stopAt is a level, ${SAVE}.`,
         },
-        tarpitSaving: saving("the Tar Pit"),
+        poppyTarpitSaving: saving("the Tar Pit"),
         bubbles: {
             default: [],
             description:
@@ -244,6 +270,11 @@ defineCheat({
             description:
                 "Automation: unlocked Royal Statues to roll with Parchments of Enchantment, { id: statue, on, stopAt }; the lowest level rolls first, up to stopAt.",
         },
+        advicefish: {
+            default: [],
+            description: `Automation: Advice Fish upgrades to buy with the character's coins, { id: row, on, stopAt, save }; stopAt is a level, ${SAVE}.`,
+        },
+        advicefishSaving: saving("Advice Fish"),
         vault: {
             default: [],
             description:
@@ -253,6 +284,31 @@ defineCheat({
             default: 1,
             description:
                 "Automation: Critter Traps claims once at least this many traps, across all characters, are done.",
+        },
+        farmingSkipPlots: {
+            default: [],
+            description:
+                "Automation: plots Farming leaves alone, by number (1 is the farm's bottom left, 9 its bottom right, 36 its top right). Empty uses every plot.",
+        },
+        farmingInstagrow: {
+            default: false,
+            description:
+                "Automation: Farming spends Instagrows on its Medal crops, up to one a second for each plot, while they evolve. They grow in one column of the farm. With the talent that waters a whole column, the plots left out in it grow too, as in the game.",
+        },
+        farmingBeanHarvest: {
+            default: true,
+            description:
+                "Automation: Farming harvests the picked crop (farmingFinalCrop) when that gives the most crops over time, for the bean trade. false leaves it to overgrow.",
+        },
+        farmingFinalCrop: {
+            default: 229,
+            description:
+                "Automation: the crop Farming grows on every plot it uses once every crop has the GMO goal, by its number (229 is the last Glassy crop). null or a negative number leaves the plots as they are.",
+        },
+        // On: collecting the nodes is what Outposts is for.
+        outposts: {
+            default: [{ id: "collect", on: true }],
+            description: `Automation: what Outposts does, { id: "collect", on } to collect the resource nodes, and what it spends points on, { id: 0 Barracks, 1 Logistics, 2 Education, on, stopAt, save }; stopAt is a level, ${SAVE}.`,
         },
     },
 });

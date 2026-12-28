@@ -36,7 +36,7 @@ const EXAMPLES = {
     "/game/gga/read-many": ["POST", { paths: ["gga.StatueG", "gga.AnvilPAstats"] }],
     "/game/gga/write": ["POST", { path: "gga.StatueG[0]", value: 2 }],
     "/game/gga/write-many": ["POST", { writes: [{ path: "gga.StatueG[1]", value: 2 }] }],
-    "/game/gga/delete": ["POST", { path: "gga.Number2Letter" }],
+    "/game/gga/delete": ["POST", { path: "gga.DNSM.h.CelSkl_T" }],
     "/game/computed/read": ["POST", { namespace: "thingies", name: "anything" }],
     "/game/computed/read-many": ["POST", { namespace: "thingies", name: "anything", argSets: [[], [1]] }],
     // The fake game has no save copies yet.
@@ -47,11 +47,19 @@ const EXAMPLES = {
     // The fake install has no config copies yet.
     "/config-history": ["GET"],
     "/support-report": ["GET"],
+    "/account-check": ["GET"],
+    // Planned on another character than the one in play: nothing is written.
+    "/account-check/fix": ["POST", { path: "Research[8][29]", character: "Nobody" }, 409],
     "/config-history/undo": ["POST", { id: "2026-11-20T00-00-00-000Z" }, 400],
     "/changes": ["GET"],
+    // No write has been sent yet.
+    "/changes/answer": ["GET", undefined, 404],
+    "/changes/broken": ["GET", undefined, 200],
     "/changes/undone": ["POST", { id: "no-such-action", indexes: [0] }, 404],
     // Pictures only come from the real game on the player's PC: the fake one has none.
     "/game/pet-frames": ["GET"],
+    "/game/mob-frames": ["GET"],
+    "/game/pictures": ["GET"],
 };
 
 const uiRoutes = [
@@ -92,6 +100,16 @@ test("reads come from the fake game's data, and what it lacks is listed", async 
 test("the fake game hands out no pet pictures, so CI and the page shots never hold one", async () => {
     assert.equal((await request(router, "GET", "/api/game/pet-picture?id=0")).statusCode, 404);
     assert.equal((await request(router, "GET", "/api/game/pet-frames?id=0")).body, null);
+    assert.equal((await request(router, "GET", "/api/game/mob-picture?key=frogG")).statusCode, 404);
+    assert.equal((await request(router, "GET", "/api/game/mob-frames?key=frogG")).body, null);
+    const skulls = await request(router, "GET", "/api/game/pictures?kind=skull&names=0,1");
+    assert.equal(skulls.body, null);
+});
+
+test("the fake game hands out no card pictures either", async () => {
+    const strip = await request(router, "GET", "/api/game/pictures?kind=card&names=A0,Blank");
+    assert.equal(strip.statusCode, 200);
+    assert.equal(strip.body, null);
 });
 
 test("the fake game hands out no pack pictures, and its catalog says so", async () => {

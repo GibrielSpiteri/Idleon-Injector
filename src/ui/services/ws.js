@@ -5,6 +5,8 @@
  * Handles connection lifecycle, auto-reconnect, and message dispatching.
  */
 
+import { running } from "./api.js";
+
 /** @type {WebSocket|null} */
 let ws = null;
 
@@ -44,13 +46,30 @@ function handleMessage(event) {
         const message = JSON.parse(event.data);
 
         if (message.type === "cheat-states" && stateUpdateHandler) {
-            stateUpdateHandler(message.data, message.hookFailures, message.gameOpen);
+            stateUpdateHandler(message.data, message.hookFailures, message.gameOpen, message.saveBroken);
         } else if (message.type === "monitor-state" && monitorUpdateHandler) {
             monitorUpdateHandler(message.data);
         }
     } catch (err) {
         console.error("[WebSocket] Error parsing message:", err);
     }
+}
+
+/**
+ * When the injector came back with other menu files (an update), this menu's own address is gone, so the page loads
+ * again, all of it from the new version. Asked at every connection, the first too: the injector can be replaced while
+ * the menu still loads.
+ */
+async function reloadIfUpdated() {
+    const own = await fetch(import.meta.url, { method: "HEAD", cache: "no-store" }).catch(() => null);
+    // No clear answer: ask again. Without a connection, the next one asks.
+    if (own?.status !== 404) return !own?.ok && isConnected && setTimeout(reloadIfUpdated, RECONNECT_INTERVAL);
+    // Not under somebody's typing or a save, but after a minute at the latest.
+    const latest = Date.now() + 60000;
+    const isBusy = () => running.requests || document.activeElement?.matches("input, textarea, select");
+    while (isBusy() && Date.now() < latest) await new Promise((resolve) => setTimeout(resolve, 1000));
+    // Gone again meanwhile: a reload would find nothing, and the next connection asks.
+    if (isConnected) window.location.reload();
 }
 
 /**
@@ -82,6 +101,7 @@ function connect() {
 
         ws.onopen = () => {
             isConnected = true;
+            void reloadIfUpdated();
             console.log("[WebSocket] Connected to server");
 
             for (const [id, path] of desiredMonitorSubscriptions.entries()) {
@@ -113,11 +133,16 @@ function connect() {
  */
 export function initWebSocket() {
     connect();
+    // A phone that slept through the update can still think it's connected.
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") void reloadIfUpdated();
+    });
 }
 
 /**
  * Registers a handler for cheat state updates
- * @param {Function} handler - Callback receiving (states, hookFailures); hookFailures is null when unknown
+ * @param {Function} handler - Callback receiving (states, hookFailures, gameOpen, saveBroken); hookFailures is null
+ *   when unknown
  */
 export function onStateUpdate(handler) {
     stateUpdateHandler = handler;

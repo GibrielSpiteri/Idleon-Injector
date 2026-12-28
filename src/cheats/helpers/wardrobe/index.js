@@ -2,28 +2,45 @@
  * Wardrobe (VoidKitten's #2, #101): what the Wardrobe page reads through readComputed("wardrobe", name, args).
  * Nothing here changes the game (the preview puts its plan on only while it reads the food capacity, see
  * foodCapacityWith): the page saves a plan's writes through writeManyVerified (so the change log can undo them), then
- * runs `wide wardrobestats`, which works the stats out again (recalculateWardrobe).
+ * runs `wide wardrobestats`, which works the stats out again (recalculateEquipped).
  */
 import { cList, events, gga, itemDefs } from "../../core/globals.js";
 import { cheatState } from "../../core/state.js";
+import { monitor } from "../../core/valueMonitor.js";
 import { parsePath } from "../../utils/pathResolver.js";
 import { characterInPlay, craftingBonuses, perfectEquippedWrites, perfectFoodWrites } from "./perfect.js";
+import { countObols, readObolTotals, setObolTotals } from "./obols.js";
 import { equippedSpecialRolls } from "./special.js";
 import { equipmentWorld } from "./stones.js";
-import { planWardrobe, keychainRoll, foodStackLimits, foodStackWrites } from "./planner.js";
-import { wardrobeClass, wardrobePresets, primaryStats } from "./presets.js";
+import {
+    planWardrobe,
+    keychainRoll,
+    foodStackLimits,
+    foodStackWrites,
+    isGoldenFood,
+    WARDROBE_PARTS,
+} from "./planner.js";
+import { wardrobeClass, wardrobeGroup, wardrobePresets, primaryStats } from "./presets.js";
+import { comparedUnit, compareReadings, readComparedStat, readComparedStats, wardrobeActivity } from "./compare.js";
 
 const foodCapacity = () => Math.floor(events(12)._customBlock_MaxCapacity("cFood"));
 
 /**
- * The food capacity the character will have once `writes` land (#336). The game works it out from what is worn
- * (prayers, chips, gear), so the plan is put on and the stats worked out, as Equip does, then every value goes back and
- * the stats are worked out again. No game frame runs meanwhile.
+ * What `run(putOn)` reads with other gear on: `putOn(writes)` puts a plan on and works the stats out, as Equip does, and
+ * at the end every value goes back and the stats are worked out again. It is one synchronous call: no game frame, save,
+ * map change or other cheat runs meanwhile.
+ *
+ * The game counts the armor sets worn once and keeps the count, and where the player bought their unlock, counting a set
+ * unlocks it for good (OptionsListAccount[379]). `putOn` counts them anew, for the gear that is on (with no writes: for
+ * what is worn), and the count and the unlocked sets go back too, so looking at a loadout never unlocks its set. The
+ * totals of the obols (obols.js) are counted and go back the same way.
  */
-function foodCapacityWith(writes) {
-    if (!writes.length) return foodCapacity();
+function tryOn(run) {
     const taken = [];
-    try {
+    const { SetBonusTOTz: sets } = gga.DNSM.h;
+    const unlocked = gga.OptionsListAccount[379];
+    const obols = readObolTotals();
+    const putOn = (writes) => {
         for (const { path, value } of writes) {
             const keys = parsePath(path);
             const parent = keys.slice(0, -1).reduce((node, key) => node[key], gga);
@@ -32,13 +49,31 @@ function foodCapacityWith(writes) {
             // As the page sends it: a copy the game can't share with the plan.
             parent[key] = JSON.parse(JSON.stringify(value));
         }
-        recalculateWardrobe();
-        return foodCapacity();
-    } finally {
-        for (const [parent, key, old] of taken.reverse()) parent[key] = old;
-        recalculateWardrobe();
-    }
+        recalculateEquipped();
+    };
+    // A Watch on one of these values (Search) would log gear that was never worn.
+    return monitor.quietly(() => {
+        try {
+            return run(putOn);
+        } finally {
+            for (const [parent, key, old] of taken.reverse()) parent[key] = old;
+            if (sets) gga.DNSM.h.SetBonusTOTz = sets;
+            else delete gga.DNSM.h.SetBonusTOTz;
+            gga.OptionsListAccount[379] = unlocked;
+            setObolTotals(obols);
+            recalculateStats();
+        }
+    });
 }
+
+/** The food capacity the character will have once `writes` land (#336): the game works it out from what is worn. */
+const foodCapacityWith = (writes) =>
+    writes.length
+        ? tryOn((putOn) => {
+              putOn(writes);
+              return foodCapacity();
+          })
+        : foodCapacity();
 
 /** The largest golden food stack recorded for the character in play, from the page's saved `goldenFood` map. */
 const recorded = (goldenFood, character) => {
@@ -46,10 +81,37 @@ const recorded = (goldenFood, character) => {
     return Number.isSafeInteger(value) && value > 0 ? value : 0;
 };
 
-function createPlan(loadout) {
+/** The parts a loadout changes: every one unless switched off (false) on the Wardrobe page. */
+export const wardrobeParts = (parts) =>
+    Object.fromEntries(WARDROBE_PARTS.map((part) => [part, parts?.[part] !== false]));
+
+/** The parts a loadout changes: those switched on, and of a loadout that names its own parts, only those. */
+export const loadoutParts = (preset, parts) => {
+    const on = wardrobeParts(parts);
+    if (!preset.parts) return on;
+    return Object.fromEntries(WARDROBE_PARTS.map((part) => [part, on[part] && preset.parts.includes(part)]));
+};
+
+function createPlan(loadout, parts) {
     const preset =
         typeof loadout === "string" ? wardrobePresets.find((p) => p.id === loadout) : validateSavedWardrobe(loadout);
     if (!preset) throw new Error("Unknown wardrobe loadout.");
+    const plan = planOf(preset, parts);
+    if (!preset.or) return plan;
+    // Two sets for one goal: the one that brings this account more, with the goal's own name.
+    const other = planOf(
+        wardrobePresets.find((p) => p.id === preset.or),
+        parts
+    );
+    const brings = ({ writes }) =>
+        tryOn((putOn) => {
+            putOn(writes);
+            return readComparedStat(preset.main);
+        });
+    return brings(other) > brings(plan) ? { ...other, name: plan.name, presetId: plan.presetId } : plan;
+}
+
+function planOf(preset, parts) {
     return planWardrobe(
         gga,
         itemDefs,
@@ -63,7 +125,8 @@ function createPlan(loadout) {
             ),
             true
         ),
-        Boolean(cheatState.w3.prayer)
+        Boolean(cheatState.w3.prayer),
+        loadoutParts(preset, parts)
     );
 }
 
@@ -78,31 +141,50 @@ export function wardrobeStatus({ goldenFood = {} } = {}) {
         baseClass,
         world: equipmentWorld(gga),
         prayerCheat: Boolean(cheatState.w3.prayer),
-        foodLimits: foodStackLimits(gga, foodCapacity(), recorded(goldenFood, character)),
+        foodLimits: foodStackLimits(gga, itemDefs, foodCapacity(), recorded(goldenFood, character)),
         presets: wardrobePresets
             .filter((p) => p.classes.includes(baseClass) && (!p.classIds || p.classIds.includes(characterClass)))
-            .map((p) => ({ id: p.id, name: p.name, description: p.description })),
+            .map((p) => ({
+                id: p.id,
+                name: p.name,
+                description: p.description,
+                // The stat it is for, as Before and after names it: what wardrobeGain reads.
+                main: p.main,
+                group: wardrobeGroup(p),
+                // The parts a loadout changes at most (a masterclass set: its gear); all when absent.
+                ...(p.parts ? { parts: p.parts } : {}),
+            })),
     };
 }
 
 /**
- * What applying `loadout` (a predefined loadout's id, or a saved loadout) would change. `fingerprint` changes when
- * anything the plan depends on does, food eaten meanwhile aside: the page applies only a plan whose fingerprint is
- * the one it showed.
+ * What applying `loadout` (a predefined loadout's id, or a saved loadout) would change, with only the `parts` switched
+ * on (all by default). `fingerprint` changes when anything the plan depends on does, food eaten meanwhile aside: the
+ * page applies only a plan whose fingerprint is the one it showed.
  */
-export function wardrobePreview({ loadout, goldenFood = {} } = {}) {
-    characterInPlay();
-    const plan = createPlan(loadout);
+export function wardrobePreview({ loadout, goldenFood = {}, parts, character } = {}) {
+    characterInPlay(character);
+    const plan = createPlan(loadout, parts);
     if (!gga.DNSM.h.TotStatMAP?.h || !gga.PixelHelperActor[6].behaviors.getBehavior("ActorEvents_312")._GenINFO[45]?.h)
         throw new Error("Game stat caches are not ready. Open Cards once, close it, and try again.");
-    const foodLimits = foodStackLimits(gga, foodCapacityWith(plan.writes), recorded(goldenFood, plan.character));
+    const foodLimits = foodStackLimits(
+        gga,
+        itemDefs,
+        foodCapacityWith(plan.writes),
+        recorded(goldenFood, plan.character)
+    );
     const food = plan.sections.find((section) => section.title === "Food");
     food.quantities = food.items.map((_, slot) => {
+        if (food.kept) return null;
         if (slot >= Number(gga.FoodSlotsOwned)) return null;
+        if (plan.ownFood) {
+            const path = `EquipmentQuantity[2][${slot}]`;
+            return plan.writes.find((write) => write.path === path)?.value ?? Number(gga.EquipmentQuantity[2][slot]);
+        }
         const id =
             plan.writes.find((write) => write.path === `EquipmentOrder[2][${slot}]`)?.value ||
             gga.EquipmentOrder[2][slot];
-        return id === "Blank" ? null : /^FoodG[0-9]+$/.test(id) ? foodLimits.golden : foodLimits.regular;
+        return id === "Blank" ? null : isGoldenFood(itemDefs, id) ? foodLimits.golden : foodLimits.regular;
     });
     return {
         character: plan.character,
@@ -112,16 +194,69 @@ export function wardrobePreview({ loadout, goldenFood = {} } = {}) {
         sections: plan.sections,
         notes: plan.notes,
         foodLimits,
+        ownFood: plan.ownFood,
         writes: plan.writes,
         changes: plan.changes,
+        worn: plan.worn,
+        parts: plan.parts,
         fingerprint: JSON.stringify([
             plan.character,
+            plan.parts,
             Number(gga.CharacterClass),
             plan.world,
             Boolean(cheatState.w3.prayer),
-            plan.writes.filter((write) => !write.path.startsWith("EquipmentQuantity[2]")),
+            // Not the saved copy of what the live one has: the game's own save brings it up to date at any moment.
+            plan.writes.filter(({ path }) => !/^(EquipmentQuantity\[2\]|PlayerDATABASE\.)/.test(path)),
         ]),
     };
+}
+
+/** `read()` as worn, then with `loadout` and the food stacks Equip fills put on for the reading only. */
+function readBothWays({ loadout, goldenFood = {}, parts, character: asked }, read) {
+    const character = characterInPlay(asked);
+    const plan = createPlan(loadout, parts);
+    // The golden stack of what is worn now: the plan puts new food on at 1.
+    const { golden } = foodStackLimits(gga, itemDefs, 0, recorded(goldenFood, character));
+    return tryOn((putOn) => {
+        // Worked out anew for what is worn too: the game's own counts may be older than the last change of gear.
+        putOn([]);
+        const before = read();
+        let after = before;
+        if (plan.changes) {
+            putOn(plan.writes);
+            if (plan.parts.food && !plan.ownFood) {
+                const limits = foodStackLimits(gga, itemDefs, foodCapacity(), golden);
+                putOn(foodStackWrites(gga, itemDefs, limits));
+            }
+            after = read();
+        }
+        return { character, changes: plan.changes, worn: plan.worn, before, after };
+    });
+}
+
+/**
+ * What `loadout` (with only the `parts` switched on) does to the stats of the character in play, against what it wears.
+ * `character`: the one the page shows; another one in play is an error.
+ */
+export function wardrobeCompare(args = {}) {
+    const { before, after, ...plan } = readBothWays(args, readComparedStats);
+    return { ...plan, ...compareReadings(before, after, wardrobeActivity()) };
+}
+
+/**
+ * The same for the one stat a predefined loadout is for (its `main`), and nothing else, so it is short: the page asks for
+ * its goals one at a time, and the game runs on between two of them. A saved loadout is for no one stat: only how much it
+ * changes, and whether it is on.
+ */
+export function wardrobeGain(args = {}) {
+    const main = wardrobePresets.find(({ id }) => id === args.loadout)?.main;
+    if (!main) {
+        const character = characterInPlay(args.character);
+        const plan = createPlan(args.loadout, args.parts);
+        return { character, changes: plan.changes, worn: plan.worn };
+    }
+    const unit = comparedUnit(main);
+    return { ...readBothWays(args, () => readComparedStat(main)), label: main, ...(unit ? { unit } : {}) };
 }
 
 /**
@@ -130,17 +265,29 @@ export function wardrobePreview({ loadout, goldenFood = {} } = {}) {
  */
 export function wardrobeFood({ goldenMaximum = 0, character } = {}) {
     characterInPlay(character);
-    const limits = foodStackLimits(gga, foodCapacity(), goldenMaximum);
-    return { limits, writes: foodStackWrites(gga, limits) };
+    const limits = foodStackLimits(gga, itemDefs, foodCapacity(), goldenMaximum);
+    return { limits, writes: foodStackWrites(gga, itemDefs, limits) };
 }
 
-/** Work out the stats of the character in play again after a loadout or Perfect Equipped changed its gear. */
-export function recalculateWardrobe() {
+/** Work out every stat again from what the game has counted of the gear. */
+function recalculateStats() {
     delete gga.DNSM.h.PrayNonEq;
     events(345)._customBlock_ActionBlock("RecalcChipBonuses", "0", 0, 0);
     events(124)._customBlock_TalentCalc(-4);
     gga.DNSM.h.TotStatMAP.h = {};
+    if (gga.DNSM.h.TotStatSkMAP) gga.DNSM.h.TotStatSkMAP.h = {};
     events(12)._customBlock_TotalStats("calcEtcBonuses");
+}
+
+/**
+ * Work out the stats of the character in play again once other gear is on: a loadout, Perfect Equipped or an Undo of
+ * them. The game counts the armor sets and the obols worn only at times, so both are counted anew first: the stats are
+ * right at once, without a map change.
+ */
+export function recalculateEquipped() {
+    delete gga.DNSM.h.SetBonusTOTz;
+    countObols();
+    recalculateStats();
 }
 
 /** The page's Perfect Equipped: its gear writes, then (after the stat update) its food writes. */
@@ -156,7 +303,8 @@ export function wardrobePerfectFood({ character } = {}) {
 
 /**
  * The loadout the character in play wears, as a saved loadout. It keeps no rolls: applying it keeps an item still
- * worn as it is and builds any other one new.
+ * worn as it is (a masterclass one below the best roll is raised to it) and builds any other one new. The set keeps the
+ * rolls of every item and the amount of its food; one saved before it did is built new like a ready-made one.
  */
 export function captureWardrobe(a = gga, lists = cList) {
     const player = a.GetPlayersUsernames.indexOf(a.UserInfo[0]);
@@ -177,6 +325,10 @@ export function captureWardrobe(a = gga, lists = cList) {
             keychainStats[slot] = { ...a.EquipmentMap[0][slot].h };
         }
     }
+    // Each item with its rolls as they are now, so the set comes back exactly as it was saved.
+    const rollsOf = (ids, maps) => ids.map((id, slot) => (/^(Blank|Keep)$/.test(id) ? null : { ...maps[slot].h }));
+    const tools = a.EquipmentOrder[1].slice(0, 7);
+    const obolSlots = a.ObolEquippedOrder.slice(0, 2).map((row) => row.map((id) => (/Locked/.test(id) ? "Keep" : id)));
     return validateSavedWardrobe({
         version: 2,
         id: "saved-" + Date.now().toString(36) + Math.random().toString(36).slice(2),
@@ -185,14 +337,20 @@ export function captureWardrobe(a = gga, lists = cList) {
         classes: [baseClass],
         ...(equipment.some((id) => /Arc0$|Tempest[0-8]$/.test(id)) ? { characterClass: Number(a.CharacterClass) } : {}),
         equipment,
-        tools: a.EquipmentOrder[1].slice(0, 7),
+        tools,
         food: a.EquipmentOrder[2].slice(0, 6).map((id, slot) => (slot < Number(a.FoodSlotsOwned) ? id : "Blank")),
         chips: a.Lab[player + 1].slice(),
         cards: a.Cards[2].slice(0, 8),
         cardSet,
         prayers: a.PrayersActive.slice(),
-        obolSlots: a.ObolEquippedOrder.slice(0, 2).map((row) => row.map((id) => (/Locked/.test(id) ? "Keep" : id))),
+        obolSlots,
         keychainStats,
+        rolls: {
+            equipment: rollsOf(equipment, a.EquipmentMap[0]),
+            tools: rollsOf(tools, a.EquipmentMap[1]),
+            obols: obolSlots.map((row, group) => rollsOf(row, a.ObolEquippedMap[group])),
+        },
+        amounts: a.EquipmentQuantity[2].slice(0, 6).map((amount) => Math.max(0, Math.floor(Number(amount)) || 0)),
     });
 }
 
@@ -305,6 +463,36 @@ export function validateSavedWardrobe(value) {
             keychainStats[slot][key] = val;
         }
     }
+    // The items' rolls and the food's amounts (since 3.1; a set saved before has neither and its items are built new).
+    if ((value.rolls === undefined) !== (value.amounts === undefined)) fail();
+    if (value.rolls !== undefined) {
+        const { equipment, tools, obols } = value.rolls ?? {};
+        const isRoll = (roll) =>
+            roll &&
+            typeof roll === "object" &&
+            !Array.isArray(roll) &&
+            Object.entries(roll).every(
+                ([key, val]) =>
+                    /^[A-Za-z]\w{0,40}$/.test(key) &&
+                    (typeof val === "number" ? Number.isFinite(val) : typeof val === "string" && val.length <= 100)
+            );
+        // One for each item of the set, and none where it has no item.
+        const fits = (rolls, items) =>
+            Array.isArray(rolls) &&
+            rolls.length === items.length &&
+            rolls.every((roll, slot) => (/^(Blank|Keep)$/.test(items[slot]) ? roll === null : isRoll(roll)));
+        if (
+            !fits(equipment, value.equipment) ||
+            !fits(tools, value.tools) ||
+            !Array.isArray(obols) ||
+            obols.length !== 2 ||
+            !obols.every((row, group) => fits(row, value.obolSlots[group])) ||
+            !Array.isArray(value.amounts) ||
+            value.amounts.length !== 6 ||
+            !value.amounts.every((amount) => Number.isSafeInteger(amount) && amount >= 0)
+        )
+            fail();
+    }
     return JSON.parse(
         JSON.stringify({
             version: 2,
@@ -322,6 +510,7 @@ export function validateSavedWardrobe(value) {
             prayers: value.prayers,
             obolSlots: value.obolSlots,
             keychainStats,
+            ...(value.rolls === undefined ? {} : { rolls: value.rolls, amounts: value.amounts }),
         })
     );
 }

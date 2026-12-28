@@ -58,6 +58,14 @@ test("the game closing exits once the write on its way to disk is done", async (
     assert.deepEqual(events, ["written", "exit 0"]);
 });
 
+test("closing the game after a fatal start error still exits as a failure", async (t) => {
+    const { events, shutdown } = setup(t);
+    process.exitCode = 1;
+    t.after(() => (process.exitCode = undefined));
+    await shutdown.closeWithGame();
+    assert.deepEqual(events, ["exit 1"]);
+});
+
 test("a write that never ends keeps the injector open 5 s, no longer", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const { events, shutdown } = setup(t);
@@ -150,6 +158,7 @@ test("a restore's copies before and after are waited for", async (t) => {
         "../../shutdown": { track: (promise) => (tracked.push(promise), promise) },
         "../../saveCopies": {
             diffSave: () => [],
+            whatStayed: () => [],
             restoreWrites: () => [{ path: "gga.Money", value: 5 }],
             writeCopy: (dir, time, json, label) => {
                 const promise = Promise.resolve(label.kind);
@@ -221,4 +230,16 @@ test("a write that starts during the wait is waited for too", async (t) => {
     second.resolve();
     await flush();
     assert.deepEqual(events, ["late save written", "exit 0"]);
+});
+
+test("Ctrl+C closes the injector with 130 once the save copy on its way to disk is written", async (t) => {
+    const { events, shutdown } = setup(t);
+    const write = later();
+    shutdown.track(write.promise.then(() => events.push("written")));
+    shutdown.exitAfterWrites(130);
+    await flush();
+    assert.deepEqual(events, [], "waits for the write");
+    write.resolve();
+    await flush();
+    assert.deepEqual(events, ["written", "exit 130"]);
 });

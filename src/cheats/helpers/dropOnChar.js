@@ -4,7 +4,7 @@
  * Drops items directly onto the current character.
  */
 
-import { itemDefs, events, gga, behavior } from "../core/globals.js";
+import { itemDefs, events, gameContext, gga, behavior } from "../core/globals.js";
 import { cheatConfig } from "../core/state.js";
 
 /**
@@ -21,6 +21,42 @@ export function getCharCords() {
 }
 
 /**
+ * The amount typed after a drop command: 1 when there is none, and "1,000" is 1000. Anything the game can't use as an
+ * amount is refused, since a drop of NaN breaks what it's added to. For a recipe (SmithingRecipes…) the number is its
+ * place in the tab, from 0.
+ *
+ * @param {string} [text] - The amount as typed
+ * @param {string} [item] - The item ID it's for
+ * @returns {number} The amount
+ */
+export function dropAmount(text, item) {
+    if (!text) return 1;
+    const amount = Number(/^\d{1,3}(,\d{3})+$/.test(text) ? text.replace(/,/g, "") : text);
+    const least = item?.includes("SmithingRecipes") ? 0 : 1;
+    if (!Number.isInteger(amount) || amount < least)
+        throw new Error(`Give a whole number, ${least} or more, e.g. drop Copper 100`);
+    return amount;
+}
+
+// Picked up, these turn into something else and never lie in a bag: the caverns' logs, and dust, bones and tachyons.
+const TURNS_INTO = new Set(["CURRENCY", "DUNGEON_EVAPORATE"]);
+
+/**
+ * Whether an item can be dropped. One without a picture ends in the bag, where nothing after it is drawn any more; in
+ * storage it would hide the game's own windows (checkWindows in core/saveCopy.js). Coins, what TURNS_INTO something, and
+ * what a dungeon keeps for itself (Dung…) have no picture either, but never get there.
+ *
+ * @param {string} item - The item ID
+ * @returns {boolean} Whether it can
+ */
+export const canDrop = (item) =>
+    Boolean(itemDefs[item]) &&
+    (gameContext["lime.utils.Assets"].exists(`assets/data/${item}.png`) ||
+        item === "COIN" ||
+        item.startsWith("Dung") ||
+        TURNS_INTO.has(itemDefs[item].h.Type));
+
+/**
  * Drop an item on the current character, bypassing the 2E9 cap.
  *
  * @param {string} item - The item ID to drop
@@ -30,7 +66,7 @@ export function getCharCords() {
 export function dropOnChar(item, amount) {
     const itemDefinition = itemDefs[item];
 
-    if (itemDefinition) {
+    if (canDrop(item)) {
         // Temporarily disable autoloot to chest
         const toChest = cheatConfig.wide.autoloot.itemstochest;
         if (cheatConfig.wide.autoloot) {
@@ -86,5 +122,5 @@ export function dropOnChar(item, amount) {
         }
 
         return `Dropped ${itemDefinition.h.displayName.replace(/_/g, " ")}. (x${amount})`;
-    } else return `No item found for '${item}'`;
+    } else throw new Error(`No item found for '${item}'`);
 }

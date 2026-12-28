@@ -17,6 +17,7 @@ const { getRuntimePath } = require("../utils/runtimePaths");
 
 const { getCdpPort, getCheatConfig, getInjectorConfig, isLinux, getLinuxTimeout } = require("../config/configManager");
 const { createLogger } = require("../utils/logger");
+const board = require("../cli/board");
 
 const log = createLogger("Game");
 
@@ -44,6 +45,8 @@ const DEFAULT_IDLEON_PATHS = [
     ),
     getRuntimePath("LegendsOfIdleon.exe"),
 ];
+// Only once the process runs ("spawn"): one that can't start fails its part, not the next one.
+const gameStarted = () => board.part(0, "done", { word: "Started" });
 const DEFAULT_BROWSER_PATHS = {
     win32: [
         "C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -75,6 +78,12 @@ const DEFAULT_BROWSER_PATHS = {
         "/snap/bin/opera",
     ],
 };
+
+// The game this injector started or attached to; null until it starts one. Only this game is ever closed.
+// { process } the program it launched, if it did that itself. Steam: { browser } the id its browser gives itself, new at
+// each start, so another program that takes the port later isn't it. Web: { web, older, pageId } the tabs from before it
+// and the game's own, once found.
+let game = null;
 
 /**
  * Wait for CDP endpoint to be available by polling
@@ -134,6 +143,10 @@ function attach(name) {
         // stderr stays piped: it says where DevTools listens, and its listener keeps reading it.
         const idleon = spawn(name, [`--remote-debugging-port=${cdp_port}`], { stdio: ["ignore", "ignore", "pipe"] });
         let resolved = false;
+        idleon.on("spawn", () => {
+            game = { process: idleon };
+            gameStarted();
+        });
 
         idleon.stderr.on("data", (data) => {
             const match = data.toString().match(/DevTools listening on (ws:\/\/.*)/);
@@ -206,6 +219,7 @@ async function autoAttachLinux(timeout = DEFAULT_TIMEOUT) {
         stdio: ["ignore", "ignore", "pipe"],
     });
 
+    child.on("spawn", gameStarted);
     let stderr = "";
     child.stderr.on("data", (data) => {
         if (stderr.length < 16384) stderr += data.toString();
@@ -253,9 +267,10 @@ function resolveBrowserPath(injectorConfig = getInjectorConfig()) {
  * Wait for an Idleon page target to appear in CDP.
  * @param {string} idleonUrl - Idleon web URL to match.
  * @param {number} timeout - Timeout in milliseconds.
+ * @param {Set<string>} [older] - ids of the tabs open before the launch, which aren't the game it opened
  * @returns {Promise<Object>} The matching CDP target.
  */
-async function waitForIdleonTarget(idleonUrl, timeout = DEFAULT_TIMEOUT) {
+async function waitForIdleonTarget(idleonUrl, timeout = DEFAULT_TIMEOUT, older = new Set()) {
     const cdpPort = getCdpPort();
     const startTime = Date.now();
 
@@ -281,7 +296,7 @@ async function waitForIdleonTarget(idleonUrl, timeout = DEFAULT_TIMEOUT) {
         try {
             const targets = await CDP.List({ port: cdpPort });
             const target = targets.find((candidate) => {
-                if (candidate.type !== "page") {
+                if (candidate.type !== "page" || older.has(candidate.id)) {
                     return false;
                 }
 
@@ -334,9 +349,21 @@ async function attachToWeb() {
         args.push("--disable-gpu");
     }
 
+    // A browser still open from an earlier start opens the game in a new window and keeps the old game tabs: those
+    // lost the account to the new one, so the cheats go in the game this launch opens.
+    // Only a refused connection means no browser is open yet; any other failure would leave the old game tabs in.
+    const tabsBefore = await CDP.List({ port: cdpPort }).catch((err) => {
+        if (err.code === "ECONNREFUSED") return [];
+        throw err;
+    });
+    const older = new Set(tabsBefore.map((tab) => tab.id));
     log.info(`Launching browser: ${browserPath}`);
     // A browser that can't start fails the attach instead of crashing the injector (an "error" nobody listens to does).
     const browser = spawn(browserPath, args, { detached: true, stdio: "ignore" });
+    browser.on("spawn", () => {
+        game = { web: true, process: browser, older };
+        board.part(0, "done", { word: "Opened" });
+    });
     const failed = new Promise((_, reject) =>
         browser.on("error", (error) =>
             reject(
@@ -363,8 +390,9 @@ async function attachToWeb() {
     if (getCheatConfig().ingameUI && injectorConfig.enableUI)
         await allowMenuFrame(browserUrl, new URL(idleonUrl).origin);
 
-    const target = await waitForIdleonTarget(idleonUrl, timeout);
+    const target = await waitForIdleonTarget(idleonUrl, timeout, older);
     const hook = target.webSocketDebuggerUrl || target;
+    game = { web: true, process: browser, older, pageId: target.id };
 
     log.info("Connected to Idleon web session");
     return hook;
@@ -394,13 +422,19 @@ async function allowMenuFrame(browserUrl, origin) {
     }
 }
 
+/** Close the connection that holds the in-game menu's permission, if one was opened. Chrome drops the permission. */
+function releaseMenuFrame() {
+    const holder = grantHolder;
+    grantHolder = null;
+    return holder?.close();
+}
+
 /**
  * Find the Idleon executable on Windows
+ * @param {object} [injectorConfig] - The first start asks before the config is loaded, with config.js's own
  * @returns {string|null} Path to the executable or null if not found
  */
-function findIdleonExe() {
-    const injectorConfig = getInjectorConfig();
-
+function findIdleonExe(injectorConfig = getInjectorConfig()) {
     if (injectorConfig.gameExePath && existsSync(injectorConfig.gameExePath)) {
         return injectorConfig.gameExePath;
     }
@@ -428,7 +462,7 @@ function launchIdleonViaSteamProtocol() {
 
 /**
  * Main entry point for game attachment that handles platform detection
- * @returns {Promise<string>} WebSocket URL for Chrome DevTools Protocol
+ * @returns {Promise<void>} once the game's browser answers
  */
 async function attachToGame() {
     const platform = os.platform();
@@ -440,42 +474,47 @@ async function attachToGame() {
         );
     }
 
-    let hook;
-
+    game = {};
+    let url;
     if (isLinux()) {
         try {
-            hook = await autoAttachLinux(timeout);
+            url = await autoAttachLinux(timeout);
         } catch (autoErr) {
-            log.warn("Steam auto-launch failed:", autoErr.message);
-            log.info("Waiting for manual game launch");
-            hook = await waitForCdpEndpoint(timeout);
+            // The board says it; the reason goes in the log.
+            log.info("Steam auto-launch failed:", autoErr.message);
+            log.warn("Steam didn't start the game. Start it yourself.");
+            board.part(0, "warn", { word: "Start it yourself" });
+            url = await waitForCdpEndpoint(timeout);
+            gameStarted();
         }
     } else if (platform === "win32") {
         let exePath = findIdleonExe();
         if (exePath) {
             try {
-                hook = await attach(exePath);
+                url = await attach(exePath);
             } catch (err) {
-                log.warn(`Direct launch failed: ${err.message}`);
+                // The Steam launch below tries again; the reason goes in the log.
+                log.info(`Direct launch failed: ${err.message}`);
                 exePath = null;
             }
         }
         if (!exePath) {
             log.info("Launching Idleon via Steam");
-            launchIdleonViaSteamProtocol();
-            hook = await waitForCdpEndpoint(timeout);
+            launchIdleonViaSteamProtocol().on("spawn", gameStarted);
+            url = await waitForCdpEndpoint(timeout);
         }
     } else {
         throw new Error(`Unsupported platform for Steam target: ${platform}`);
     }
 
+    game.browser = new URL(url).pathname;
     log.info("Connected to game process");
-    return hook;
+    // The game is ready once its browser answers; the connection takes the game's window, its only page.
 }
 
 /**
  * Attach to Idleon based on the configured target.
- * @returns {Promise<Object|string>} CDP target or WebSocket URL.
+ * @returns {Promise<string|undefined>} the game page's WebSocket URL on the web; none for Steam
  */
 async function attachToTarget() {
     const injectorConfig = getInjectorConfig();
@@ -488,6 +527,92 @@ async function attachToTarget() {
     return attachToGame();
 }
 
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The answer to a request to the game's port, which a stuck game may never give: an error after 2 s. */
+const answer = (request) => {
+    let timer;
+    const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("no answer")), 2000)));
+    return Promise.race([request, late]).finally(() => clearTimeout(timer));
+};
+/** The pages open at the game's port. No connection to the game stays open for it. */
+const openPages = async () => (await answer(CDP.List({ port: getCdpPort() }))).filter((page) => page.type === "page");
+/** Whether the program at the game's port is the Steam game, not another one that took the port since. */
+const steamGameAnswers = async () => {
+    const { webSocketDebuggerUrl } = await answer(CDP.Version({ port: getCdpPort() }));
+    const id = new URL(webSocketDebuggerUrl).pathname;
+    return id === game.browser;
+};
+const running = (child) => !!child && child.exitCode === null && child.signalCode === null;
+
+/**
+ * Whether the game this injector started or attached to is still open. By its port, which works without a connection,
+ * on Linux too (Proton's process ids aren't Linux's); a program the injector launched itself must have ended as well.
+ * One it started but never connected to counts as open while anything new answers there: the player closes that one.
+ */
+async function gameIsOpen() {
+    if (!game) return false;
+    try {
+        if (!game.web) return (await steamGameAnswers()) || !game.browser || running(game.process);
+        const pages = await openPages();
+        return pages.some((page) => (game.pageId ? page.id === game.pageId : !game.older.has(page.id)));
+    } catch (error) {
+        // Only a refused connection means closed; a game that is closing, or stuck, resets it or doesn't answer.
+        if (error.code !== "ECONNREFUSED") return true;
+        return !game.pageId && running(game.process);
+    }
+}
+
+/**
+ * A browser whose last tab was the game ends too, a moment later; a new one can't start in its place before that. One
+ * that stays open without a window (macOS) is fine to start the game in.
+ * @returns {Promise<boolean>} false when it still hasn't ended after 3 s
+ */
+async function browserEnded() {
+    for (const wait = Date.now() + 3000; ; await pause(250)) {
+        const late = Date.now() > wait;
+        try {
+            if ((await openPages()).length || late) return true;
+        } catch (error) {
+            if (error.code === "ECONNREFUSED" && !running(game.process)) return true;
+            if (late) return false;
+        }
+    }
+}
+
+/**
+ * Close the game this injector started or attached to, and wait until it's gone. Every connection to it must be closed
+ * first: the Steam shell's window waits while one is open. The port's own close request also works on a page that is
+ * paused or stuck (checked 2026-12-22 on the shell's Electron 11.5.0). Nothing is ever killed: a game that is saving
+ * gets to finish.
+ * @returns {Promise<boolean>} false when it is still open after `timeout` ms
+ */
+async function closeGame(timeout = 10000) {
+    // Never connected to it: what answers at the port may be another program, so the player closes it.
+    if (!game?.browser && !game?.pageId) return !(await gameIsOpen()) && (!game?.web || browserEnded());
+    const end = Date.now() + timeout;
+    let nextAsk = 0;
+    while (await gameIsOpen()) {
+        if (Date.now() > end) return false;
+        if (Date.now() > nextAsk) {
+            nextAsk = Date.now() + 3000;
+            try {
+                const pages = game.web || (await steamGameAnswers()) ? await openPages() : [];
+                // The Steam game's window is a file of its own; a web page at its port is another program's.
+                const isGame = ({ id, url }) => (game.web ? id === game.pageId : url.startsWith("file:"));
+                for (const { id } of pages.filter(isGame)) await answer(CDP.Close({ port: getCdpPort(), id }));
+            } catch {
+                // The port can go away between two questions as the game closes; the next round asks again.
+            }
+        }
+        await pause(250);
+    }
+    return !game.web || browserEnded();
+}
+
 module.exports = {
     attachToTarget,
+    findIdleonExe,
+    releaseMenuFrame,
+    gameIsOpen,
+    closeGame,
 };

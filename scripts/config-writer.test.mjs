@@ -3,7 +3,16 @@
  * the generated config.js, and the file is never lost or left half-written.
  */
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    copyFileSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    readdirSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -165,6 +174,22 @@ test("the first save keeps the file from before as config.custom.backup.js, and 
     assert.equal(readFileSync(join(dir, "config.custom.backup.js"), "utf8"), before);
 });
 
+test("a new folder's own first config isn't kept as one from before 3.0", async (t) => {
+    const dir = useInstall(t);
+    const answer = (value) =>
+        class {
+            run = async () => value;
+        };
+    await loadCommonJs("src/modules/config/setupWizard.js", {
+        enquirer: { Select: answer("steam"), Confirm: answer(true) },
+        "../utils/logger": captureLogger(),
+    }).runSetupWizard(join(dir, "config.custom.js"));
+    const { config } = start();
+    assert.equal(config.getInjectorConfig().target, "steam", "the first start's answer");
+    await config.saveConfiguration({ cheatConfig: { unlock: { islands: "y" } } });
+    assert.deepEqual(readdirSync(dir).sort(), ["config-copies", "config.custom.js", "config.js"]);
+});
+
 test("a copy another injector in this folder kept first isn't replaced", async (t) => {
     const before = 'exports.cheatConfig = { unlock: { islands: "x" } };';
     const dir = useInstall(t, before);
@@ -260,6 +285,54 @@ test("two saves at once write the file one after the other, so it still loads", 
         "a save starts its temporary file after the last one is in place"
     );
     assert.equal(start().config.getCheatConfig().unlock.islands, "abc", "the file loads with the later save");
+});
+
+test("code that doesn't parse is refused with the reason, and nothing is written", async (t) => {
+    const dir = useInstall(t);
+    const { config } = start();
+    const router = new TinyRouter();
+    loadCommonJs("src/modules/server/routes/config.js", { "../../config/configManager": config }).setupConfigRoutes(
+        router,
+        { isAttached: async () => false },
+        { cheatConfig: config.getCheatConfig(), startupCheats: config.getStartupCheats() }
+    );
+    const path = join(dir, "config.custom.js");
+    const file = () => (existsSync(path) ? readFileSync(path, "utf8") : "");
+    const before = file();
+    const save = (fasteggs) => request(router, "POST", "/api/config/save", { cheatConfig: { w4: { fasteggs } } });
+    const refused = await save("(t) => t * 2;");
+    assert.equal(refused.statusCode, 400);
+    assert.match(refused.body.error, /^The code has a mistake: /);
+    assert.equal(file(), before);
+    assert.equal((await save("(t) => t * 2")).statusCode, 200);
+    assert.match(file(), /fasteggs: \(t\) => t \* 2/);
+});
+
+test("pinned cheats go to the running game with the save, for the strip in its bar", async (t) => {
+    useInstall(t);
+    const { config } = start();
+    const router = new TinyRouter();
+    const sent = [];
+    const game = {
+        callHelper: async (name, args) => (sent.push([name, args]), { value: "{}" }),
+        isAttached: async () => true,
+        updateConfig: async () => ({}),
+    };
+    loadCommonJs("src/modules/server/routes/config.js", { "../../config/configManager": config }).setupConfigRoutes(
+        router,
+        game,
+        { cheatConfig: config.getCheatConfig(), startupCheats: config.getStartupCheats() }
+    );
+    const save = (injectorConfig) => request(router, "POST", "/api/config/save", { injectorConfig });
+    assert.equal((await save({ pinnedCheats: ["godlike hp", "drop"] })).statusCode, 200);
+    assert.deepEqual(sent, [["setPinnedCheats", [["godlike hp", "drop"]]]]);
+    // A save of something else sends no pins, and a game that is gone doesn't fail the save.
+    await save({ logLevel: "info" });
+    assert.equal(sent.length, 1);
+    game.callHelper = async () => {
+        throw new Error("WebSocket is not open: readyState 3 (CLOSED)");
+    };
+    assert.equal((await save({ pinnedCheats: [] })).statusCode, 200);
 });
 
 test("a save the running game refuses is still written, and says the game kept its old settings", async (t) => {
@@ -756,4 +829,16 @@ test("a broken config.js names its full path and says to put the download's back
                 `${join(process.cwd(), "config.js")} has an error on line 2: Invalid hexadecimal escape sequence. Write paths with / instead of \\`
             ) && error.message.includes("Put back config.js from the download")
     );
+});
+
+test("the number of pins in the game's bar is still there after a restart", async (t) => {
+    useInstall(t);
+    assert.equal(start().config.getCheatConfig().barPins, null, "automatic by default");
+    for (const barPins of [5, 0, 999, null]) {
+        const { config } = start();
+        await config.saveConfiguration({ cheatConfig: { ...config.getCheatConfig(), barPins } });
+        const again = start();
+        assert.equal(again.config.getCheatConfig().barPins, barPins);
+        assert.ok(!again.lines.some((line) => /barPins/.test(line)), "nothing about it in the log");
+    }
 });

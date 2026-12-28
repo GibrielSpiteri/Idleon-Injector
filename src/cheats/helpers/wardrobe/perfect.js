@@ -147,6 +147,9 @@ export function planFoodStacks(attributes, foodCapacity) {
 // per-character values are still placeholders that belong to no one, and the game drops them on PLAY.
 const NO_PLAYER_SCENES = new Set(["PlayerSelect", "PlayerSwap"]);
 
+// The WebUI's NO_CHARACTER (the game can't import it); scripts/character-changed.test.mjs keeps them the same.
+export const NO_CHARACTER = "No character in play.";
+
 /**
  * The character in play, or an Error saying none is. With `expected` (the character a plan was made for), an
  * Error too when another character is in play now, so nothing meant for one character lands on another.
@@ -158,8 +161,7 @@ export function characterInPlay(expected) {
         !gga.GetPlayersUsernames.includes(character) ||
         NO_PLAYER_SCENES.has(behavior.getCurrentSceneName())
     )
-        // The WebUI's NO_CHARACTER (the game can't import it); scripts/character-changed.test.mjs keeps them the same.
-        throw new Error("No character in play.");
+        throw new Error(NO_CHARACTER);
     // The WebUI's CHARACTER_CHANGED (the game can't import it); scripts/character-changed.test.mjs keeps them the same.
     if (expected !== undefined && expected !== character) throw new Error("Character changed. Refresh.");
     return character;
@@ -177,12 +179,17 @@ export function perfectEquippedWrites() {
         equipmentWorld(gga)
     );
     if (!gga.DNSM.h.TotStatMAP?.h) throw new Error("Equipment stat cache is unavailable. Nothing changed.");
+    // Only what isn't perfect yet: an item that is stays as it is, and isn't counted.
+    const equipment = plan.equipment.filter(({ group, slot, stats }) => {
+        const now = gga.EquipmentMap[group][slot].h;
+        return Object.keys(stats).some((key) => String(stats[key] ?? 0) !== String(now[key] ?? 0));
+    });
     return {
-        writes: plan.equipment.map(({ group, slot, stats }) => ({
+        writes: equipment.map(({ group, slot, stats }) => ({
             path: `EquipmentMap[${group}][${slot}].h`,
             value: stats,
         })),
-        items: plan.equipment.map(({ item }) => item),
+        items: equipment.map(({ item }) => item),
         skipped: plan.skipped,
         primaryStat: plan.primaryStat,
     };

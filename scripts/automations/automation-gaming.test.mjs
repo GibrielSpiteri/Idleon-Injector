@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { importRepo, loadGame } from "../known-bugs/index.mjs";
+import { didOf, standsOf } from "./did.mjs";
 
 mock.timers.enable({ apis: ["setInterval"] });
 const { gga, context, cheat, state } = await loadGame();
@@ -11,6 +12,7 @@ const { getAutomations } = await importRepo("src/cheats/core/automations.js");
 const { readComputed } = await importRepo("src/cheats/api/stateAccessors.js");
 
 const triggered = [];
+const noted = []; // [species, evolution + 1] noted in the Log Book
 let station;
 const setGame = ({
     bits = 1000,
@@ -42,7 +44,7 @@ const setGame = ({
     });
     const ola = Array(700).fill(0);
     for (const type of locked) ola[583 + Math.max(0, type - 2)] = 1;
-    triggered.length = 0;
+    triggered.length = noted.length = 0;
     station = {
         _UIinventory13On: Object.assign([], { 37: 1 }),
         _GenINFO: Object.assign([], { 43: [0, 0] }),
@@ -50,6 +52,8 @@ const setGame = ({
         // The game's handlers, reduced to what the automation relies on: a harvest empties its plot, a dig locks the
         // shovel and spends its time.
         _customEvent_GardenETC() {
+            // The Log Book's note, as the game's: the species in _DN1, one past its evolution in _DN2.
+            if (this._TRIGGEREDtext === "a123") return void noted.push([this._DN1, this._DN2]);
             triggered.push(this._TRIGGEREDtext);
             gga.GamingSprout[Number(this._TRIGGEREDtext.slice(1))][1] = 0;
         },
@@ -143,7 +147,12 @@ test("it buys the cheapest switched-on upgrade first, menu closed too, until the
     // fertilizer0 costs 20, then 40; mutation 50: 20 + 40 = 60, then 50 > 40 left.
     assert.deepEqual([gga.Gaming[1], gga.Gaming[7], gga.Gaming[2]], [3, 1, 1]);
     assert.equal(gga.Gaming[0], 40, "each level paid at the game's price, never below zero");
-    assert.equal(gaming().status, "Buying cheapest first; open Gaming to harvest and dig; 2 levels bought");
+    assert.equal(gaming().status, "Buying cheapest first");
+    assert.deepEqual(didOf("w5.automation.gaming"), ["Bought Sprout Value to 3"]);
+    assert.deepEqual(standsOf("w5.automation.gaming").picks, [
+        { what: "upgrade", on: 2, total: 13 },
+        { what: "switch", on: 2, total: 2 },
+    ]);
     await turnOff();
 });
 
@@ -164,7 +173,7 @@ test("a stop-at caps the level, and Save for it keeps bits for its goal", async 
     await turnOn();
     tick();
     assert.equal(gga.Gaming[0], 45, "nothing spent below the goal's floor");
-    assert.match(gaming().status, /^Saving for Mutation chance \(50 bits\)/);
+    assert.match(gaming().status, /^Saving for Mutation chance, 50 bits$/);
     gga.Gaming[0] = 60;
     tick();
     assert.equal(gga.Gaming[7], 2, "the goal bought once affordable");
@@ -204,6 +213,8 @@ test("a full garden is harvested while Gaming is open, leaving the locked plant 
     await turnOn();
     tick();
     assert.deepEqual(triggered, ["z0", "z2", "z4"]);
+    assert.equal(didOf("w5.automation.gaming")[0], "Harvested the garden");
+    assert.equal(noted.length, 3, "each harvested plant is noted in the Log Book");
     assert.deepEqual(
         gga.GamingSprout.slice(0, 5).map((plot) => plot[1]),
         [0, 9, 0, 9, 0]
@@ -238,6 +249,7 @@ test("the shovel digs once it holds an hour, unlocked, and waits for the game's 
     gga.GamingSprout[26][1] = 7200;
     tick();
     assert.deepEqual(triggered, ["j1"], "the 6 s lock after a dig");
+    assert.equal(didOf("w5.automation.gaming")[0], "Dug with the shovel");
     station._GenINFO[43][1] = 0;
     tick();
     assert.deepEqual(triggered, ["j1", "j1"]);

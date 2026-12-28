@@ -1,25 +1,54 @@
 /* --- SUPPORT (#411) ---
-   Three steps in one list panel, each the shared row with its number in the index column, then one small line that
+   Three steps in one list, each the shared row with its number before it, then one small line that
    opens the report itself. The page frame and header are History's (history-pane). */
 
-.viewport .support-page .tabbed-list {
+/* What helps, and the menu's keys after it: under it, or beside it where the window has room. */
+.support-help {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+@media (min-width: 1280px) {
+    #support-tab {
+        --page-measure: 96rem;
+    }
+    .support-parts {
+        display: flex;
+        gap: 64px;
+        align-items: flex-start;
+    }
+    .support-help {
+        flex: 1 1 0;
+    }
+    .support-parts > .support-keys {
+        flex: 0 0 23rem;
+        margin-top: 0;
+    }
+}
+
+.support-page .tabbed-list {
     min-height: 0;
     flex: none;
 }
 
-.viewport.viewport .support-steps .support-step {
+.support-steps .support-step {
     display: flex;
     align-items: center;
     gap: 14px;
     min-height: 62px;
 }
 
-.viewport.viewport .support-steps .account-row__index {
+.support-page .account-row__index {
+    position: static;
+    display: inline-flex;
+    flex: none;
     align-self: center;
-    min-width: 1.6em;
-    padding-top: 0;
+    justify-content: center;
+    width: 1.2em;
+    height: auto;
+    clip-path: none;
     font-size: 1.0625rem;
-    font-weight: 600;
     color: var(--c-text-muted);
 }
 
@@ -29,13 +58,12 @@
 }
 
 .support-steps .account-row__bonus {
-    font-family: var(--font-display);
     font-size: 1rem;
-    font-weight: 600;
+    font-weight: 550;
     color: var(--c-text-main);
 }
 
-.viewport .support-steps .account-row__controls {
+.support-steps .account-row__controls {
     display: flex;
     align-items: center;
     justify-content: flex-end;
@@ -89,7 +117,7 @@ a.support-open {
 }
 
 /* The search bar's key hint (menu-bar__kbd), kept on a narrow window too: the paste still takes Ctrl V there. */
-.support-steps .support-kbd {
+.support-kbd.menu-bar__kbd {
     position: static;
     transform: none;
     display: inline-block;
@@ -103,21 +131,18 @@ a.support-open {
 
 /* See what's in it: a quiet line under the steps; the report opens under it as the exact text that gets pasted. */
 .support-peek-line {
-    padding: 14px 2px 0;
+    padding: 14px var(--row-pad) 0;
 }
 
 .support-peek {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 4px 8px 4px 2px;
+    padding: 4px 0;
     border: 0;
     border-radius: 8px;
     background: transparent;
-    font-family: var(--font-display);
     font-size: var(--size-small);
-    font-weight: 500;
-    text-transform: none;
     color: var(--c-text-muted);
     cursor: pointer;
     transition: color 150ms var(--ease-soft);
@@ -145,9 +170,8 @@ a.support-open {
 
 .support-report {
     margin-top: 8px;
-    border: 1px solid var(--c-border);
-    border-radius: 12px;
-    background: var(--c-tray);
+    border-radius: 14px;
+    background: var(--c-panel-dim);
 }
 
 .support-report__text {
@@ -166,14 +190,12 @@ a.support-open {
 .support-report__text:focus-visible {
     outline: 2px solid var(--c-accent);
     outline-offset: -2px;
-    border-radius: 12px;
+    border-radius: 14px;
 }
 
 .support-report__wait {
     padding: 22px 16px;
-    font-family: var(--font-display);
     font-size: var(--size-name);
-    font-weight: 500;
     color: var(--c-text-muted);
 }
 
@@ -183,22 +205,25 @@ a.support-open {
     }
 }
 
-/* Narrow (the in-game overlay): a step's control goes under its words, in line with them. */
+/* Narrow (the in-game overlay): a step's control goes under its words, in line with them; so does a problem's Fix. */
 @media (max-width: 600px) {
-    .viewport.viewport .support-steps .support-step {
+    .support-steps .support-step,
+    .support-check .support-problem--fix {
         flex-wrap: wrap;
         row-gap: 8px;
     }
 
-    .viewport .support-steps .account-row__controls {
+    .support-steps .account-row__controls,
+    .support-check .support-problem--fix .account-row__controls {
         flex: 1 1 100%;
         min-width: 0;
         justify-content: flex-start;
-        padding-left: calc(1.6em + 14px);
+        padding-left: calc(1.2 * 1.0625rem + 14px);
     }
 
     /* A failure takes its own line under the button, so it reads in one piece. */
-    .viewport .support-steps .account-row__controls {
+    .support-steps .account-row__controls,
+    .support-check .support-problem--fix .account-row__controls {
         flex-wrap: wrap;
         row-gap: 6px;
     }
@@ -216,4 +241,143 @@ a.support-open {
         white-space: normal;
         overflow-wrap: anywhere;
     }
+}
+
+/* --- THE ACCOUNT CHECK ---
+   Its own short part above the steps: a title line ("Your save: 2 problems"), then a row per problem, the shared row
+   with a warning mark before it and Fix at its end. The shadowban is a quiet line with no mark. Clean, it is the title
+   line alone. */
+.support-page .support-check {
+    margin-bottom: 22px;
+}
+
+.support-check__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    min-height: 52px;
+    padding: 6px var(--row-pad);
+}
+
+.support-check__icon {
+    display: inline-flex;
+    flex: none;
+}
+
+.support-check__icon:empty {
+    display: none;
+}
+
+.support-check__icon svg {
+    width: 18px;
+    height: 18px;
+    color: var(--c-success);
+}
+
+.support-check__icon.is-broken svg,
+.support-problem__mark svg {
+    color: var(--c-warning);
+}
+
+.support-check__title {
+    margin: 0;
+    font-size: var(--size-heading);
+    font-weight: 620;
+    letter-spacing: -0.02em;
+    color: var(--c-text-main);
+}
+
+.support-check__title:focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+.support-check__title:focus:not(:focus-visible) {
+    outline: none;
+}
+
+.support-check__said:not(.said--empty) {
+    flex: 1 1 14rem;
+    min-width: 0;
+}
+
+.support-check__again {
+    margin-left: auto;
+}
+
+.support-check__body:empty {
+    display: none;
+}
+
+.support-check .support-problem {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.support-problem__mark svg {
+    width: 16px;
+    height: 16px;
+}
+
+.support-check .account-row__info {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.support-check .account-row__name {
+    overflow-wrap: anywhere;
+}
+
+.support-check .account-row__controls {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    flex: none;
+}
+
+.support-problem--quiet .account-row__bonus {
+    color: var(--c-text-muted);
+}
+
+/* Fix: its two faces share one cell, so "Fixing…" takes the place of "Fix" without a shift. */
+.support-fix.btn-sm {
+    display: inline-grid;
+    min-width: 5.5rem;
+    justify-content: center;
+}
+
+.support-fix__face {
+    grid-area: 1 / 1;
+}
+
+.support-fix__face[aria-hidden="true"] {
+    visibility: hidden;
+}
+
+.support-fix[aria-busy="true"] {
+    cursor: progress;
+}
+
+/* The menu's keys: what a key does, and the key at the line's end, in line with the steps' buttons. */
+.support-keys {
+    margin: 34px 0 0;
+}
+.support-keys__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 38px;
+    padding: 0 var(--row-pad);
+    font-size: 0.9375rem;
+    color: var(--c-text-body);
+}
+.support-keys__row dd {
+    display: flex;
+    gap: 4px;
+    margin: 0;
 }

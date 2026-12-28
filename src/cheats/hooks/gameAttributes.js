@@ -6,7 +6,7 @@
  * - Values map (free revives)
  * - W5: gaming snail mail, divinity unlinks, rift unlock, blinding lantern
  * - Currencies (teleports, tickets, obol fragments, silver pens)
- * - Cloud save (pause cloud saving)
+ * - Cloud save (pause cloud saving, seconds of play for the cloud save watch)
  * - Monster respawn time
  * - Options list account (unban, event items, minigames, quick ref, etc.)
  * - Alchemy (vial attempts)
@@ -17,6 +17,7 @@
 
 import { cheatConfig, cheatState } from "../core/state.js";
 import { cList, events, gga } from "../core/globals.js";
+import { cloudSaveTimer } from "../core/cloudSave.js";
 import { defineHook } from "../core/hooks.js";
 import { rackDefinitions, rackEquipment } from "../helpers/attire/rack.js";
 
@@ -150,6 +151,8 @@ defineHook(
     }
 );
 
+defineHook({ id: "cloudSave", target: () => gga, property: "CloudsaveTimer" }, { set: cloudSaveTimer });
+
 // Monster respawn time - intercept the array's element writes
 defineHook(
     { id: "godlike.respawn", target: () => gga, property: "MonsterRespawnTime", proxy: true },
@@ -161,12 +164,13 @@ defineHook(
     }
 );
 
-// Dungeon credits and flurbos (71-73), bones (329-333), dust (357-362) and tachyons (388-394). A cheat can multiply
-// some of them past what a number holds, and a number that isn't finite breaks the account: one never gets in, and one
-// already there reads as 0, what the game's own save makes of an empty entry. Real numbers of any size pass untouched.
+// Dungeon credits and flurbos (71-73), Tome money (198, #411), bones (329-333), dust (357-362) and tachyons (388-394). A
+// cheat can multiply some of them past what a number holds, and a number that isn't finite breaks the account: one
+// never gets in, and one already there reads as 0, what the game's own save makes of an empty entry. Real numbers of any size pass untouched.
 // The caps that were here cut dungeon credits to a round 10,000,000 (dungeon rank 54), which marked injector users.
 const guarded = (index) =>
     (index >= 71 && index <= 73) ||
+    index === 198 ||
     (index >= 329 && index <= 333) ||
     (index >= 357 && index <= 362) ||
     (index >= 388 && index <= 394);

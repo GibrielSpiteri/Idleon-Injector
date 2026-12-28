@@ -9,6 +9,7 @@ import { cheats } from "../core/registration.js";
 import { bulkTypeBlacklist, HIDE_BARE_COMMANDS } from "../constants.js";
 import { itemDefs, monsterDefs, itemTypes, gga } from "../core/globals.js";
 import { getAllBundles } from "../helpers/bundles.js";
+import { canDrop } from "../helpers/dropOnChar.js";
 
 /**
  * Helper to add choices from an object's keys.
@@ -31,9 +32,11 @@ function addChoices(choices, source, formatter) {
 
 /**
  * Get autocomplete suggestions for the CLI/WebUI.
- * @returns {Array<{value: string, message: string, category: string, needsParam?: boolean, toggle?: boolean, dangerous?: boolean}>}
+ * @returns {Array<{value: string, message: string, category: string, needsParam?: boolean, toggle?: boolean, dangerous?: boolean}> | null}
+ *   null while the game hasn't loaded its data yet (asked again later)
  */
 export function getAutoCompleteSuggestions() {
+    if (!gga) return null;
     const choices = [];
     const pendingProviders = new Map(Object.entries(cheats).filter(([, definition]) => definition.suggestions));
     const addCommandSuggestions = (name) => {
@@ -43,7 +46,7 @@ export function getAutoCompleteSuggestions() {
         pendingProviders.delete(name);
     };
 
-    // Add "cheats" as the first choice (default when Enter pressed with empty input)
+    // "cheats" is the first choice
     if (cheats.cheats) {
         choices.push({
             value: "cheats",
@@ -79,7 +82,7 @@ export function getAutoCompleteSuggestions() {
         if (code !== "Quest66" && name === "Strung Jewels") return null;
 
         return [
-            { value: `drop ${code}`, message: name, needsParam: true },
+            ...(canDrop(code) ? [{ value: `drop ${code}`, message: name, needsParam: true }] : []),
             { value: `nomore ${code}`, message: name },
             { value: `multiplestacks ${code}`, message: name, needsParam: true },
         ];

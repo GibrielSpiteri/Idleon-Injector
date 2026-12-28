@@ -32,7 +32,7 @@ test("a failed promise nobody waited for is logged and the injector keeps runnin
     const logger = captureLogger();
     const client = Object.assign(new EventEmitter(), {
         Runtime: { evaluate: async () => ({ result: { value: true } }) },
-        Page: { loadEventFired() {}, reload: async () => {} },
+        Page: { loadEventFired() {}, frameNavigated() {}, reload: async () => {} },
     });
     loadCommonJs("src/main.js", {
         "./modules/config/configManager": {
@@ -47,6 +47,7 @@ test("a failed promise nobody waited for is logged and the injector keeps runnin
         "./modules/config/setupWizard": { runSetupWizard: async () => {} },
         "./modules/game/gameAttachment": { attachToTarget: async () => "fixture-hook" },
         "./modules/game/cheatInjection": { setupIntercept: async () => client, createCheatContext: () => "window" },
+        "./modules/game/crashRescue": { watchForCrash: async () => {} },
         "./modules/server/webServer": { createWebServer: () => ({}), startServer: async () => {} },
         "./modules/server/apiRoutes": { setupApiRoutes() {} },
         "./modules/cli/cliInterface": { startCliInterface: async () => {} },

@@ -2,13 +2,19 @@ import van from "../../../vendor/van-1.6.0.js";
 import { Icons } from "../../../assets/icons.js";
 import {
     captureGesture,
+    changesVersion,
     gestureTarget,
     labelOf,
+    lastUndone,
     releaseAction,
     undoesItself,
     withAction,
 } from "../../../services/changeLog.js";
+import { ignoreHeldKey, isSecondPress } from "../../inPlace.js";
+import { brokenBy } from "../saveProblems.js";
 import { undoAction } from "./undo.js";
+
+export { ANSWER_AFTER, ignoreHeldKey, isSecondPress } from "../../inPlace.js";
 
 const { span, button } = van.tags;
 
@@ -18,6 +24,11 @@ export const SUCCESS_MS = 2400;
 export const UNDO_MS = 10000;
 /** The row's confirm-in-place wash after an undo (Luminate's menu spec: 800 ms). */
 const WASH_MS = 800;
+
+/** Whether a failed save's reason leaves open if it saved (NO_ANSWER, mayHaveSaved). */
+export const isMaybeSaved = (reason) => /may have saved/i.test(reason);
+/** The same for an undo's (MAYBE_UNDONE in undo.js). */
+export const isMaybeUndone = (reason) => /may be undone/i.test(reason);
 
 /** Short reason for a failed save, shown next to the field. */
 export const saveFailureReason = (error) => {
@@ -31,7 +42,7 @@ export const saveFailureReason = (error) => {
 const isEditField = (node) => /^(INPUT|SELECT|TEXTAREA)$/.test(String(node?.nodeName ?? "").toUpperCase());
 // One of the row's own fields, for leaving a field: a switch that saves by itself isn't, so leaving a level for it
 // saves the level; a switch that edits the row's draft (marked `data-row-field`) is.
-const isRowField = (node) =>
+export const isRowField = (node) =>
     isEditField(node) &&
     (!/^(checkbox|radio)$/i.test(String(node?.type ?? node?.attributes?.type ?? "")) ||
         (node?.getAttribute?.("data-row-field") ?? null) !== null);
@@ -65,6 +76,8 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
     const status = van.state(null);
     const reason = van.state("");
     const offer = van.state(null);
+    // What the offered save broke ("This broke 3 outposts."): it stands beside Undo until that puts it back.
+    const broke = van.state("");
     const washed = van.state(false);
     const refused = van.state(false);
     // The newest thing in the row's queue while it's a save ({ again, turn }): a save asked for then joins it.
@@ -86,6 +99,7 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
     const endOffer = () => {
         clearTimeout(offerTimer);
         offer.val = null;
+        broke.val = "";
         if (status.rawVal === "success" && successMs > 0) status.val = null;
     };
     const startOffer = (action) => {
@@ -93,7 +107,22 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
         clearTimeout(clearTimer);
         clearTimeout(offerTimer);
         if (!holds.pointer && !holds.focus) offerTimer = setTimeout(endOffer, UNDO_MS);
+        void lookAtSave(action);
     };
+    let looks = 0;
+    const lookAtSave = async (action) => {
+        const look = ++looks;
+        const words = await brokenBy(action.id);
+        if (look !== looks || offer.val !== action || words === null || words === broke.val) return;
+        // Put right somewhere else since (Support, the game itself).
+        if (!words) return endOffer();
+        clearTimeout(offerTimer);
+        broke.val = words;
+    };
+    van.derive(() => {
+        void changesVersion.val;
+        if (broke.rawVal) void lookAtSave(offer.rawVal);
+    });
 
     /**
      * `by`: "save" (the field's save), "button" (run(): a button writing the field's own value, like Reset), "switch"
@@ -143,7 +172,10 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
     // `quiet`: a switch, − / +, a step pick or a dropdown pick made it, so it offers no Undo.
     const runNow = (task, by, quiet, savedFor = subject?.(), named = label) =>
         withAction({ label: named, kind: "row" }, async (action) => {
+            // A field left for a switch saves under that switch's click: "Off → On" isn't what the field's number did.
+            if (!quiet) action.turn = null;
             const outcome = await track(task, by);
+            if (held) held.action ??= outcome.error?.action;
             // No Undo beside the field's failure: it would offer to put back another write.
             if (outcome.ok && !quiet && !held && action.entries > 0 && subject?.() === savedFor) startOffer(action);
             return outcome;
@@ -238,7 +270,10 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
         return loop.turn;
     };
 
-    /** Put back what the offered save changed; a refusal says why where the ✓ was, and pulses. */
+    /**
+     * Put back what the offered save changed; a refusal says why where the ✓ was, and pulses. A number that moved on
+     * asks first: Undo comes back as that question (`offer.val.ask`). Resolves to true when it asks.
+     */
     const undo = async () => {
         const action = offer.val;
         if (!action) return;
@@ -246,7 +281,19 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
         endOffer();
         // It takes its turn too, so a switch flipped before it answers doesn't run beside it.
         lastSave = null;
-        const outcome = await inTurn(() => track(() => undoAction(action.id), "undo", "undo"));
+        let ask = null;
+        const putBack = () =>
+            undoAction(action.id, { moved: Boolean(action.ask) }).catch((error) => {
+                if (!error.ask) throw error;
+                ask = error.ask;
+                return { cancelled: true };
+            });
+        const savedFor = subject?.();
+        const outcome = await inTurn(() => track(putBack, "undo", "undo"));
+        if (ask && !held && subject?.() === savedFor) {
+            startOffer({ ...action, ask, askedAt: performance.now() });
+            return true;
+        }
         if (!outcome.ok) return;
         washed.val = true;
         setTimeout(() => (washed.val = false), WASH_MS);
@@ -256,7 +303,7 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
     const hold = (by, on) => {
         holds[by] = on;
         clearTimeout(offerTimer);
-        if (!holds.pointer && !holds.focus && offer.val) offerTimer = setTimeout(endOffer, UNDO_MS / 2);
+        if (!holds.pointer && !holds.focus && offer.val && !broke.val) offerTimer = setTimeout(endOffer, UNDO_MS / 2);
     };
 
     // Escape: the draft is put back, so its failure goes, even while another write says saving…, and a commit
@@ -267,6 +314,12 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
         held = null;
         if (status.val === "error") settle(null);
     };
+
+    // Nobody knew whether it saved, and now it is undone: that is over, and the fields show what the game holds.
+    van.derive(() => {
+        const undone = lastUndone.val;
+        if (undone && held?.action === undone.id) cancel();
+    });
 
     if (subject)
         van.derive(() => {
@@ -308,7 +361,12 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
                 return;
             }
             if (isEditField(e.target)) label = labelOf(e.target) || label;
-            void save(e.target);
+            // Chromium says the focus left while a row is being taken off the page (a read made its list again): nobody
+            // committed that draft, and it may be another character's by now. The row is gone a moment after the event;
+            // after an ordinary leaving this runs at once.
+            const { currentTarget: row, target: field } = e;
+            if (next) return void save(field);
+            queueMicrotask(() => (row?.isConnected === false ? revert?.() : void save(field)));
         },
     };
 
@@ -318,9 +376,11 @@ export const useAutoSave = ({ prepare, capture = null, revert = null, successMs 
         save,
         run,
         cancel,
+        /** Say from the start why this field's last save failed: its row was made again since. */
+        failedBefore: (why) => settle("error", why),
         handlers,
         isBusy: () => saveLoops > 0,
-        undo: { offer, washed, refused, reason, run: undo, hold },
+        undo: { offer, broke, washed, refused, reason, run: undo, hold },
     };
 };
 
@@ -359,6 +419,7 @@ export const SaveState = ({ status, reason, undo = null, className = "" }) => {
                     status.val ? `save-state--${status.val}` : "",
                     said() ? "save-state--said" : "",
                     undo?.refused.val && status.val === "error" ? "save-state--refused" : "",
+                    undo?.broke.val ? "save-state--broke" : "",
                     className,
                 ]
                     .join(" ")
@@ -366,7 +427,7 @@ export const SaveState = ({ status, reason, undo = null, className = "" }) => {
         },
         // The words are the live status; Undo sits beside them so its name isn't read out as one.
         span({ class: "save-state__label", role: "status", title: () => (said() ? reason.val : "") }, () =>
-            said() ? reason.val : (LABEL[status.val] ?? "")
+            undo?.broke.val ? undo.broke.val : said() ? reason.val : (LABEL[status.val] ?? "")
         ),
         undo
             ? button(
@@ -374,24 +435,41 @@ export const SaveState = ({ status, reason, undo = null, className = "" }) => {
                       type: "button",
                       class: "btn-quiet btn-sm save-state__undo",
                       hidden: () => !undo.offer.val || status.val === "loading" || status.val === "error",
-                      title: "Put back the value from before this save",
+                      title: () =>
+                          [undo.broke.val, "Put back the value from before this save"].filter(Boolean).join(" "),
+                      // Drawn left of the button, which stays where it is.
+                      "data-broke": () => undo.broke.val,
                       // The promise is for tests; the browser ignores it.
-                      onclick: () => undo.run(),
+                      onclick: async (event) => {
+                          const { currentTarget: button, detail } = event ?? {};
+                          const { ask, askedAt } = undo.offer.val ?? {};
+                          if (ask && isSecondPress(event, askedAt)) return;
+                          if (!(await undo.run()) || detail !== 0) return;
+                          // Hidden while it ran, so focus was dropped: a key's press finds the question where it was.
+                          // Focus the player took elsewhere meanwhile stays there.
+                          setTimeout(() => {
+                              const at = document.activeElement;
+                              if (!at || at === document.body) button.focus();
+                          });
+                      },
+                      onkeydown: ignoreHeldKey,
                       onmouseenter: () => undo.hold("pointer", true),
                       onmouseleave: () => undo.hold("pointer", false),
                       onfocus: () => undo.hold("focus", true),
                       onblur: () => undo.hold("focus", false),
                   },
                   Icons.Undo({ class: "save-state__undo-icon" }),
-                  "Undo"
+                  () => undo.offer.val?.ask ?? "Undo"
               )
             : null,
         span({ class: "save-state__mark", "aria-hidden": "true" }, () =>
-            status.val === "success"
-                ? Icons.Check({ class: "save-state__icon" })
-                : status.val === "error"
-                  ? Icons.Warning({ class: "save-state__icon" })
-                  : span()
+            undo?.broke.val
+                ? Icons.Warning({ class: "save-state__icon" })
+                : status.val === "success"
+                  ? Icons.Check({ class: "save-state__icon" })
+                  : status.val === "error"
+                    ? Icons.Warning({ class: "save-state__icon" })
+                    : span()
         )
     );
 };

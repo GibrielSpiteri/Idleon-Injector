@@ -6,11 +6,15 @@
  * - Unban (cleanMarkedFiles)
  * - Steam achievements (prevent duplicates)
  * - Save copies: keep each cloud save for the injector (#32)
+ * - Cloud save watch: when each save began
+ * - What was changed of characters not in play goes into the cloud save
  */
 
 import { cheatConfig, cheatState } from "../core/state.js";
 import { cList, firebase, gga } from "../core/globals.js";
 import { defineHook } from "../core/hooks.js";
+import { cloudSaveBegun } from "../core/cloudSave.js";
+import { saveOtherCharacters } from "../core/otherCharacters.js";
 import { captureSaveCopy } from "../core/saveCopy.js";
 import { cheatTier, showsCheatPets } from "../helpers/companionTiers.js";
 
@@ -127,4 +131,20 @@ defineHook({ id: "steamachieve", target: () => firebase, method: "areaCheck", ar
 defineHook({ id: "saveCopies", target: () => firebase, method: "commitSave" }, (base) => {
     captureSaveCopy();
     return base;
+});
+
+defineHook({ id: "cloudSave", target: () => firebase, method: "commitSave" }, (base) => {
+    cloudSaveBegun();
+    return base;
+});
+
+// Around: commitSave sends the entries added since beginSave, so these have to be added before it runs.
+defineHook({ id: "otherCharacters", target: () => firebase, method: "commitSave", around: true }, (callOriginal) => {
+    try {
+        saveOtherCharacters();
+    } catch (error) {
+        // The game's own save goes on without them.
+        console.error("[save] The other characters' changes weren't added to the cloud save:", error);
+    }
+    return callOriginal();
 });
