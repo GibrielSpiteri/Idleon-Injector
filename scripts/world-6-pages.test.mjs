@@ -159,7 +159,7 @@ test("World 6 has five systems; Sneaking's and Summoning's automation are in the
     );
     const tabsOf = (file) => pages.find((page) => page.id === file).tabs.map((tab) => tab.label);
     assert.deepEqual(tabsOf("w6.farming"), ["Plots", "Crop Depot", "Market", "Exotic Market", "Stickers"]);
-    assert.deepEqual(tabsOf("w6.sneaking"), ["Ninja Knowledge", "Inventory", "Jade Emporium", "Charms"]);
+    assert.deepEqual(tabsOf("w6.sneaking"), ["Ninja Knowledge", "Inventory", "Symbols", "Jade Emporium", "Charms"]);
     assert.deepEqual(tabsOf("w6.summoning"), ["Upgrades", "Essence", "Battles"]);
 });
 
@@ -177,6 +177,9 @@ test("search finds each tab by its name and the old page names, and a hit opens 
         ["sneaking upgrades", "Ninja Knowledge", "w6.sneaking", "knowledge"],
         ["pristine charms", "Charms", "w6.sneaking", "charms"],
         ["omnijade", "Ninja Knowledge", "w6.sneaking", "knowledge"],
+        ["symbols", "Symbols", "w6.sneaking", "symbols"],
+        ["charm slots", "Symbols", "w6.sneaking", "symbols"],
+        ["gold charms", "Inventory", "w6.sneaking", "items"],
         ["endless", "Battles", "w6.summoning", "battles"],
     ]) {
         const hit = searchMenu(entries, query)[0];
@@ -422,6 +425,171 @@ test("Inventory: a level saves, an item goes and comes back, and one is put into
     await press("Wood NunchakuWeapons");
     await until(() => gga.Ninja[64][0] !== "Blank", "the item to be in the slot");
     assert.deepEqual(gga.Ninja[64], ["NjWep0", 60], "at the best level the ninjas find one at");
+});
+
+const symbolsTab = async (t) => {
+    const before = structuredClone(gga.Spelunk[14]);
+    t.after(() => (gga.Spelunk[14] = before));
+    const open = await openPane(SNEAKING, "Symbols");
+    return { ...open, before };
+};
+
+test("Symbols: a tile for each charm slot of a freed ninja, each at its own place in the game's list", async (t) => {
+    const { pane, put, before } = await symbolsTab(t);
+    const tiles = names(pane);
+    assert.equal(tiles.length, 20, "ten freed ninjas, two charm slots each");
+    assert.deepEqual(tiles.slice(0, 3), ["Lumi_Main, slot 1", "Lumi_Main, slot 2", "Lumi_Alt, slot 1"]);
+    assert.ok(!tiles.some((name) => /Beasty/.test(name)), "not the one still tied up");
+    assert.deepEqual(tilesIn(pane).slice(0, 5).map(noteOf), ["3 / 7", "1 / 7", "2 / 7", "0 / 7", "7 / 7"]);
+    const { one } = await put("Lumi_Main, slot 2");
+    assert.match(text(one), /Charms here give 1\.5x their bonus/);
+    assert.match(text(one), /Gold Coin is in it/);
+    assert.match(text((await put("Lumi_Alt, slot 2")).one), /their normal bonus.*No charm in it/);
+    // Every number lands at 2 * ninja + slot, by the game's own sum (ItemIDtoSymbolLVID), and nowhere else.
+    const idOf = (slot) => Math.round(slot - 14) - 2 * Math.floor((slot - 14) / 4);
+    const wanted = [...before];
+    for (const [i, name] of tiles.entries()) {
+        const { rows } = await put(name);
+        const value = (i * 3 + 1) % 8;
+        typeAndEnter(rows.Level, value);
+        await until(() => shown(rows.Level) === String(value) && stateOf(rows.Level) !== "saving", name);
+        wanted[idOf(14 + 4 * Math.floor(i / 2) + (i % 2))] = value;
+        await until(() => gga.Spelunk[14][i] === value, `${name} in the game`);
+    }
+    assert.deepEqual(gga.Spelunk[14], wanted);
+});
+
+test("Symbols: 0 and 7 save, 8 and text don't, a failed save says why, and the ninja's bonuses are counted again", async (t) => {
+    const { root, put } = await symbolsTab(t);
+    const { rows } = await put("Lumi_Alt, slot 1");
+    const maps = gga.DNSM.h;
+    Object.assign(maps, { NJbonusMap0: 1, NJbonusMap1: 1 });
+    t.after(() => [delete maps.NJbonusMap0, delete maps.NJbonusMap1]);
+    for (const value of [7, 0]) {
+        typeAndEnter(rows.Level, value);
+        await until(() => gga.Spelunk[14][2] === value && stateOf(rows.Level) === "success", `${value} to save`);
+    }
+    assert.deepEqual([maps.NJbonusMap0, "NJbonusMap1" in maps], [1, false], "only this ninja's are cleared");
+    for (const value of ["8", "abc", "-1"]) {
+        typeAndEnter(rows.Level, value);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.equal(gga.Spelunk[14][2], 0, `${value} isn't saved`);
+    }
+    typeAndEnter(rows.Level, "2.6");
+    await until(() => gga.Spelunk[14][2] === 3 && stateOf(rows.Level) === "success", "a whole level");
+    const works = failWrites();
+    try {
+        typeAndEnter(rows.Level, 5);
+        await until(() => /Connection lost/.test(text(root)), "the reason");
+    } finally {
+        works();
+    }
+    assert.equal(gga.Spelunk[14][2], 3);
+});
+
+test("Symbols: Max all raises every freed ninja's slots and nothing else; Undo puts them back", async (t) => {
+    const { root, before } = await symbolsTab(t);
+    const rest = restOf(root);
+    assert.match(text(rest), /All 20 charm slots/);
+    click(buttonNamed(rest, "Max all"));
+    await until(() => gga.Spelunk[14].slice(0, 20).every((level) => level === 7), "every slot at 7");
+    assert.deepEqual(gga.Spelunk[14].slice(20), before.slice(20));
+    const { undoAction } = await importRepo("src/ui/components/views/account/undo.js");
+    const { fetchChanges } = await importRepo("src/ui/services/api.js");
+    const isMax = ({ entries }) => entries.filter(({ path }) => /Spelunk\[14\]/.test(path)).length > 1;
+    let maxed;
+    await until(async () => (maxed = (await fetchChanges()).actions.find(isMax)), "Max all in History");
+    gga.DNSM.h.NJbonusMap0 = 1;
+    await undoAction(maxed.id);
+    assert.deepEqual(gga.Spelunk[14], before);
+    assert.ok(!("NJbonusMap0" in gga.DNSM.h), "Undo counts the bonuses again too");
+});
+
+test("Inventory: a charm has its slot's symbol level, which its bonus counts and Remove leaves with the slot", async (t) => {
+    const before = structuredClone([gga.Ninja.slice(60, 100), gga.Spelunk[14]]);
+    t.after(() => {
+        before[0].forEach((slot, i) => (gga.Ninja[60 + i] = slot));
+        gga.Spelunk[14] = before[1];
+        delete gga.DNSM.h.NJbonusPerms;
+    });
+    const { root, pane, put } = await openPane(SNEAKING, "Inventory");
+    const noteNow = (name) => noteOf(tilesIn(pane).find((tile) => nameOf(tile) === name)).replace(/\u00a0/g, " ");
+    assert.deepEqual(["Ninja Log", "Gold Coin", "Aquamarine"].map(noteNow), ["Lv 30", "Lv 12 · Symbol 3", "Lv 5"]);
+    assert.deepEqual(
+        Object.keys((await put("Aquamarine")).rows).filter((key) => /Symbol/.test(key)),
+        []
+    );
+    assert.match(text((await put("Ninja Log")).one), /Only Gold charms use it here/);
+    const { one, rows } = await put("Gold Coin");
+    assert.match(text(one), /The symbol level stays with the slot\.(?! Only)/);
+    // Gold Coin at level 12: 5 + 100 * 12 / 62 + 100 * 12 / 912, and half of that more for each symbol level.
+    const gives = (symbol) => (1 + ((5 + 1200 / 62 + 1200 / 912) * (1 + symbol / 2)) / 100).toFixed(2);
+    assert.ok(text(one).includes(`find ${gives(3)}x Jade Coins`), text(one));
+    gga.DNSM.h.NJbonusPerms = 1;
+    typeAndEnter(rows["Symbol level"], 7);
+    await until(() => gga.Spelunk[14][25] === 7 && stateOf(rows["Symbol level"]) === "success", "the symbol level");
+    assert.ok(!("NJbonusPerms" in gga.DNSM.h), "the Gold charms are counted again");
+    assert.ok(text(one).includes(`find ${gives(7)}x Jade Coins`), text(one));
+    assert.deepEqual([noteNow("Gold Coin"), gga.Ninja[61]], ["Lv 12 · Symbol 7", ["NjTr9", 12]]);
+    // As in the game, the level is the slot's: Remove and Undo leave it.
+    click(buttonNamed(one, "Remove"));
+    await until(() => gga.Ninja[61][0] === "Blank" && byClass(root, "ninja-removed")[0], "the slot to be empty");
+    assert.equal(gga.Spelunk[14][25], 7);
+    click(buttonNamed(byClass(root, "ninja-removed")[0], "Undo"));
+    await until(() => gga.Ninja[61][0] === "NjTr9" && noteNow("Gold Coin") === "Lv 12 · Symbol 7", "both to be back");
+    const { rows: stale } = await put("Gold Coin");
+    typeAndEnter(stale["Symbol level"], 8);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(gga.Spelunk[14][25], 7);
+    // Swapped in the game meanwhile: the save isn't for the charm the player sees.
+    gga.Ninja[61] = ["NjTr0", 1];
+    typeAndEnter(stale["Symbol level"], 2);
+    await until(() => /It changed in the game\. Refresh\./.test(text(root)), "it to be refused");
+    assert.equal(gga.Spelunk[14][25], 7);
+});
+
+test("Inventory: symbol levels have their own Max all, for the charms alone", async (t) => {
+    const before = structuredClone([gga.Ninja.slice(60, 100), gga.Spelunk[14]]);
+    t.after(() => {
+        before[0].forEach((slot, i) => (gga.Ninja[60 + i] = slot));
+        gga.Spelunk[14] = before[1];
+    });
+    const { root } = await openPane(SNEAKING, "Inventory");
+    const rest = restOf(root);
+    const pick = byTag(rest, "button").find((node) => text(node).trim() === "Symbol level");
+    click(pick);
+    await until(() => /All 2 charms/.test(text(rest)), "the symbol levels to be picked");
+    click(buttonNamed(rest, "Max all"));
+    const wanted = [...before[1]];
+    [wanted[24], wanted[25]] = [7, 7];
+    await until(() => gga.Spelunk[14][24] === 7, "the charms' slots");
+    assert.deepEqual([gga.Spelunk[14], gga.Ninja.slice(60, 100)], [wanted, before[0]]);
+    const { undoAction } = await importRepo("src/ui/components/views/account/undo.js");
+    const { fetchChanges } = await importRepo("src/ui/services/api.js");
+    const isMax = ({ entries }) =>
+        entries.length === 2 && entries.every(({ path }) => /Spelunk\[14\]\[2[45]\]/.test(path));
+    let maxed;
+    await until(async () => (maxed = (await fetchChanges()).actions.find(isMax)), "Max all in History");
+    await undoAction(maxed.id);
+    assert.deepEqual(gga.Spelunk[14], before[1]);
+});
+
+test("Symbols: an empty list counts as 0, a missing one says the save didn't work", async (t) => {
+    const before = gga.Spelunk[14];
+    t.after(() => (gga.Spelunk[14] = before));
+    gga.Spelunk[14] = [];
+    const { root, pane } = await openPane(SNEAKING, "Symbols");
+    assert.ok(tilesIn(pane).every((tile) => noteOf(tile) === "0 / 7"));
+    click(buttonNamed(restOf(root), "Max all"));
+    await until(() => gga.Spelunk[14].length === 20, "the slots to fill");
+    assert.ok(gga.Spelunk[14].every((level) => level === 7));
+    delete gga.Spelunk[14];
+    const gone = await openPane(SNEAKING, "Symbols");
+    assert.ok(tilesIn(gone.pane).every((tile) => noteOf(tile) === "0 / 7"));
+    const { rows } = await gone.put("Lumi_Main, slot 1");
+    typeAndEnter(rows.Level, 4);
+    await settled(rows.Level);
+    assert.deepEqual([stateOf(rows.Level), gga.Spelunk[14]], ["error", undefined]);
 });
 
 test("Jade Emporium: in the emporium's order, without what's still to come; two flips both stay bought", async (t) => {

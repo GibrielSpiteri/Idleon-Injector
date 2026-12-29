@@ -816,7 +816,13 @@ export const UpgradesPage = ({
         let row;
         // By the field, not by whether it has a max right now.
         if ((field.max ?? null) !== null) {
-            const level = { ...own, max: () => maxNow(thing, field), min: () => minOf(field), maxAction: true };
+            const level = {
+                ...own,
+                max: () => maxNow(thing, field),
+                min: () => minOf(field),
+                integerMode: field.running ? null : "round", // as one without a max
+                maxAction: true,
+            };
             row = alone
                 ? PressLevel({ ...level, ...headOf(thing), word: label })
                 : PressField({ ...level, thing: named, label });
@@ -1217,8 +1223,11 @@ export const UpgradesPage = ({
     };
     const rest = PressRest({
         press,
-        // With a number for all: the ones that hold one (not AFK Bones, a switch among the bones).
-        things: () => (job()?.set ? now().filter(has) : now()),
+        // With a number for all: the ones that hold that one (not AFK Bones, a switch among the bones).
+        things: () => {
+            const set = job()?.set;
+            return set ? now().filter((thing) => has(thing) && fieldsOf(thing, set).length) : now();
+        },
         word,
         artOf: (thing, box) => wholeIn(looksOf(thing), box, Boolean(thing.trim)),
         // Names that share one picture show it once.
