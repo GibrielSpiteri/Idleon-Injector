@@ -1170,8 +1170,29 @@ and Wardrobe and the three Clickers stay sidebar entries.
   none. Each stands in the menu's own field with its − and + (2026-12-26: as bare words nobody saw they can be changed),
   all as wide, on one line with the switches. Free and Reset come up left of the field when the row is pointed at or has
   focus, over the name's end, which fades out; on a phone once the value is tapped. A value that isn't the injector's own is lavender.
-- **A value that is code** says Boosted, or Custom once somebody wrote it, with a switch. The word opens the code in
+- **The unit is never in the text** (Lumi, 2026-12-29: one could delete the "×" or type over it). The field holds only the
+  number; "At least", "×", "%" or "× cheaper" stand fixed around it in the same box (`NumberInput`'s `unit`), and the two
+  read as one value in the middle. A press anywhere in the box selects the number. "Normal" and "Free" stand at rest;
+  while the field is open it is their number (1, 0) with its unit. A number typed with its unit ("8x faster", "150%") still
+  saves. The unit is the field's description for a screen reader. _test (strength)_
+- **A floor is a number too** (2026-12-29, a player had to edit code to change one): "At least 200%" in the same field,
+  with Normal and Reset beside it. The line under the name says what it is of ("More damage."), never the number.
+- **A value that is code** says Boosted (in a calm list its switch alone says it), or Custom once somebody wrote it, with a
+  switch. The word opens the code in
   Advanced › **Raw settings**, the searchable list of every setting as the file has it; code is shown nowhere else.
+- **A list of ten values or more is a calm one** (Lumi, 2026-12-29: the long lists were cramped and hard to read; shorter
+  ones stay as they are). Its groups stand under a full heading for what the values do for the player (Fighting, Lab,
+  Alchemy), with more air, and its fields have no − and + (the arrow keys step) but still their ground. Where the names
+  are the game's own (Mainframe, Chips), what a value does is the name and the game's name stands small under it.
+- **Where most of a list's values are a floor,** one line over it says so ("If your own value is higher, it stays.") and
+  its fields say only the number: "100%", "1.2×" (never "1.2× yours"; Lumi, 2026-12-29). Any other list has no such line.
+- **Boost all and All normal** stand over a calm list; the one that holds now is lavender. All normal gives every value back
+  to the game. Boost all changes only what is at normal: to the player's own value from before All normal, else to the
+  injector's boost. A value the injector leaves alone (Room for chests) stays; where it leaves the whole list alone (Meals)
+  each gets 2×. Both save once, offer Undo beside them, and say there why a save failed.
+- **A calm list has no pictures,** unless every single row has a real one of its own in the game. None has yet.
+- **A value nobody gave words** still shows, last and under no heading, and a test fails until it has them.
+  _test (strength, strength-words)_
 - **Each setting saves on its own,** on Enter or on leaving its field, a switch or a pick at once, to config.custom.js
   and then the running game (`saveConfigPart`), and shows what reads back. A value that can't be saved is refused at its
   row; Escape puts the saved one back.

@@ -13,6 +13,9 @@ globalThis.requestAnimationFrame = () => {};
 globalThis.CSS ??= { escape: (s) => s };
 const { fetchConfig, saveConfigPart } = await importRepo("src/ui/services/api.js");
 const { Strength } = await importRepo("src/ui/components/Strength.js");
+const { STRENGTH_WORDS } = await importRepo("src/ui/config/strengthWords.js");
+const { configDescriptions } = await importRepo("src/ui/config/configDescriptions.js");
+const { lastBulkAction } = await importRepo("src/ui/services/changeLog.js");
 const { VIEWS } = await importRepo("src/ui/state/constants.js");
 const { SystemCheats } = await importRepo("src/ui/components/SystemCheats.js");
 
@@ -52,7 +55,12 @@ const strengthOf = (command) => {
     const row = (key) => elements(node).find((n) => n.attributes["data-setting"] === `cheatConfig.${key}`);
     return { node, row, field: (key) => elements(row(key)).find((n) => n.nodeName === "input") };
 };
-const shown = (input) => input.value ?? input.attributes.value;
+const typed = (input) => input.value ?? input.attributes.value;
+/** All its box says: the fixed unit around the input's own text. */
+const shown = (input) => {
+    const [before, , after] = input.parentNode.parentNode.childNodes;
+    return `${text(before)}${typed(input)}${text(after)}`;
+};
 const stored = async (key) => key.split(".").reduce((node, part) => node[part], (await fetchConfig()).cheatConfig);
 const press = (node) => node.listeners.click({ target: node, currentTarget: node, preventDefault() {} });
 const type = async (part, key, value, state) => {
@@ -126,7 +134,31 @@ test("Free sets a price to nothing", async () => {
     assert.ok(!classes(part.row(key)).includes("can-free"), "it is free already");
 });
 
-test("a value that is code: Boosted, off is the game's own, on is the same code again, and Custom once it was written", async () => {
+test("at least: a number in a field, not code; Normal gives the game's own and Reset the injector's", async () => {
+    const part = strengthOf("w4 mainframe");
+    const key = "w4.mainframe.0";
+    const code = await stored(key);
+    const says = () => shown(part.field(key));
+    assert.equal(says(), "200%", "the line over the list says it is a floor");
+    assert.equal(byClass(part.row(key), "strength__word"), undefined, "no way into the code");
+    await type(part, key, "350", "success");
+    await until(() => says() === "350%", "the words");
+    assert.equal(await stored(key), "(t) => Math.max(t, 350)");
+    press(byClass(part.row(key), "strength__free"));
+    await until(async () => (await stored(key)) === "(t) => t", "the game's own");
+    await until(() => says() === "Normal", "the word");
+    press(byClass(part.row(key), "strength__reset"));
+    await until(async () => (await stored(key)) === code, "the injector's own");
+    await until(() => says() === "200%", "the words");
+    const other = strengthOf("w6 windwalker");
+    assert.equal(
+        shown(other.field("w6.windwalker.TempestWepDropChance")),
+        "At least 10%",
+        "few floors here: each says so"
+    );
+});
+
+test("a value that is code: on, off is the game's own, on is the same code again, and Custom once it was written", async () => {
     const part = strengthOf("w5 gaming");
     const key = "w5.gaming.SproutCapacity";
     const code = await stored(key);
@@ -135,13 +167,15 @@ test("a value that is code: Boosted, off is the game's own, on is the same code 
         elements(part.row(key))
             .find((n) => n.nodeName === "input")
             .listeners.change({ target: { checked } });
-    assert.equal(word(), "Boosted");
+    const isOn = () => elements(part.row(key)).find((n) => n.nodeName === "input").checked !== false;
+    assert.equal(word(), "Normal");
+    const mark = byClass(part.row(key), "strength__word");
+    assert.equal(mark.hidden ?? mark.attributes.hidden, true, "its switch says it");
+    assert.ok(isOn());
     assert.doesNotMatch(text(part.node), /=>/, "the code itself is only in Raw settings");
     await flip(false);
-    await until(() => word() === "Normal", "the word");
     assert.equal(await stored(key), "(t) => t");
     await flip(true);
-    await until(() => word() === "Boosted", "the word");
     assert.equal(await stored(key), code);
     const { config: read } = await saveConfigPart(() => nest(key, "(t) => Math.min(t, 7)"));
     config.val = read;
@@ -224,4 +258,194 @@ test("where it stands in the page's place, a search of the page shows the page a
     await until(() => classes(panel).includes("is-deep"), "the values");
     searchHits.val = new Set();
     await until(() => !classes(panel).includes("is-deep"), "the page");
+});
+
+const button = (part, label) => elements(part.node).find((n) => n.nodeName === "button" && text(n) === label);
+const isNow = (node) => classes(node).includes("is-now");
+const put = async (key, value) => (config.val = (await saveConfigPart(() => nest(key, value))).config);
+const all = async (command) =>
+    Object.fromEntries(
+        await Promise.all(
+            STRENGTH_WORDS[command].flatMap(([, rows]) =>
+                rows.map(async ([key]) => [key, await stored(key.replace("cheatConfig.", ""))])
+            )
+        )
+    );
+
+test("a long list is calm: what a value does stands before the game's name, and a short one stays as it was", () => {
+    const part = strengthOf("w4 mainframe");
+    assert.ok(classes(part.node).includes("strength--calm"));
+    assert.match(text(part.node), /^Boost allAll normalIf your own value is higher, it stays\.Fighting/);
+    const row = part.row("w4.mainframe.0");
+    assert.equal(text(byClass(row, "account-row__titles")), "More damageAnimal Farm");
+    assert.equal(part.field("w4.mainframe.0").attributes["aria-label"], "More damage, Animal Farm");
+    assert.equal(shown(part.field("w4.mainframe.11")), "1.2×");
+    const holes = strengthOf("w5 holes");
+    assert.ok(button(holes, "Boost all"));
+    assert.doesNotMatch(text(holes.node), /it stays/, "its values multiply the player's own");
+    const short = strengthOf("w2 roo");
+    assert.ok(!classes(short.node).includes("strength--calm"));
+    assert.equal(button(short, "Boost all"), undefined);
+});
+
+test("All normal and Boost all: one save each, a player's own values come back, and Undo puts back what was", async () => {
+    const own = "w4.mainframe.0";
+    const factory = await all("w4 mainframe");
+    await put(own, "(t) => Math.max(t, 900)");
+    const before = await all("w4 mainframe");
+    const part = strengthOf("w4 mainframe");
+    const [boost, normal] = [button(part, "Boost all"), button(part, "All normal")];
+    assert.ok(isNow(boost) && !isNow(normal));
+
+    const count = saved.length;
+    press(normal);
+    await until(() => isNow(normal) && !isNow(boost), "all normal");
+    assert.equal(saved.length, count + 1, "one save");
+    assert.deepEqual(
+        new Set(Object.values(await all("w4 mainframe"))),
+        new Set(["(t) => t"]),
+        "numbers, switches and code"
+    );
+    await until(() => lastBulkAction.val?.action.anchor === normal, "the Undo");
+    await lastBulkAction.val.action.undo();
+    assert.deepEqual(await all("w4 mainframe"), before);
+
+    press(normal);
+    await until(() => isNow(normal), "all normal");
+    press(boost);
+    await until(() => isNow(boost), "all boosted");
+    assert.deepEqual(await all("w4 mainframe"), before, "her 900%, the injector's for the rest");
+
+    // One value on, one normal: only the normal one is boosted.
+    await put("w4.mainframe.1", "(t) => t");
+    await until(() => !isNow(boost), "one to boost");
+    press(boost);
+    await until(() => isNow(boost), "all boosted");
+    assert.deepEqual(await all("w4 mainframe"), before);
+    await put(own, factory[`cheatConfig.${own}`]);
+});
+
+test("Boost all leaves alone what the injector leaves alone; where that is every value, each gets 2×", async () => {
+    const part = strengthOf("w5 sailing");
+    const before = await all("w5 sailing");
+    press(button(part, "All normal"));
+    await until(() => isNow(button(part, "All normal")), "all normal");
+    press(button(part, "Boost all"));
+    await until(() => isNow(button(part, "Boost all")), "all boosted");
+    assert.deepEqual(await all("w5 sailing"), before);
+    assert.equal(await stored("w5.sailing.MaxChests"), "(t) => t", "too many can break cloud saves");
+
+    const meals = strengthOf("w4 meals");
+    assert.ok(isNow(button(meals, "All normal")) && !isNow(button(meals, "Boost all")));
+    press(button(meals, "Boost all"));
+    await until(() => isNow(button(meals, "Boost all")), "all boosted");
+    assert.deepEqual(new Set(Object.values(await all("w4 meals"))), new Set(["(t) => t * 2"]));
+    press(button(meals, "All normal"));
+    await until(() => isNow(button(meals, "All normal")), "all normal");
+});
+
+test("Boost all that couldn't save says so beside it, changes nothing, and works when pressed again", async () => {
+    const part = strengthOf("w6 ninja");
+    const before = await all("w6 ninja");
+    const normal = button(part, "All normal");
+    next = "fails";
+    press(normal);
+    await until(() => /Couldn't save\. Try again\./.test(text(byClass(part.node, "strength__alls"))), "the reason");
+    assert.deepEqual(await all("w6 ninja"), before);
+    press(normal);
+    await until(() => isNow(normal), "all normal");
+    assert.doesNotMatch(text(byClass(part.node, "strength__alls")), /Couldn't/);
+    await until(() => lastBulkAction.val?.action.anchor === normal, "the Undo");
+    // Changed somewhere else since: Undo would write over it.
+    await put("w6.ninja.Stealth", "(t) => t * 7");
+    await assert.rejects(lastBulkAction.val.action.undo(), /changed since/);
+    assert.equal(await stored("w6.ninja.Stealth"), "(t) => t * 7");
+    await put("w6.ninja.Stealth", "(t) => t");
+    await lastBulkAction.val.action.undo();
+    assert.deepEqual(await all("w6 ninja"), before);
+});
+
+test("a value nobody gave words still shows, last and under no heading", (t) => {
+    const key = "cheatConfig.w6.ninja.NewThing";
+    configDescriptions[key] = "Ninja: Chance of a new thing. (lower is better)";
+    config.val = structuredClone(config.val);
+    config.val.cheatConfig.w6.ninja.NewThing = config.val.defaultConfig.cheatConfig.w6.ninja.NewThing = "(t) => t / 2";
+    t.after(() => delete configDescriptions[key]);
+    const part = strengthOf("w6 ninja");
+    const last = elements(part.node)
+        .filter((n) => classes(n).includes("strength__group"))
+        .at(-1);
+    assert.equal(byClass(last, "strength__title"), undefined);
+    assert.equal(text(byClass(last, "account-row__name")), "Chance of a new thing");
+    assert.equal(shown(part.field("w6.ninja.NewThing")), "2× lower");
+});
+
+test("the unit is no part of the text: the field holds the number, and a press on the unit selects it", async () => {
+    const part = strengthOf("w6 farming");
+    const key = "w6.farming.GrowthReq";
+    const input = part.field(key);
+    let selected = 0;
+    input.focus = () => input.listeners.focus({ target: input });
+    input.select = () => selected++;
+    assert.equal(typed(input), "5");
+    assert.equal(shown(input), "5× faster");
+    const units = input.attributes["aria-describedby"].split(" ");
+    const box = byClass(part.row(key), "number-input-wrapper");
+    assert.deepEqual(
+        units.map((id) => text(elements(box).find((n) => n.attributes.id === id))),
+        ["", "× faster"],
+        "a screen reader hears it with the number"
+    );
+    const unit = byClass(box, "number-input__unit");
+    unit.closest = () => null;
+    let kept = false;
+    box.listeners.mousedown({ button: 0, target: unit, preventDefault: () => (kept = true) });
+    assert.ok(kept && selected > 0, "the cursor is in the number, all of it selected");
+
+    // Typed with a unit, the fixed one steps aside until it is saved.
+    input.value = "8x faster";
+    input.listeners.input({ target: input });
+    await until(() => shown(input) === "8x faster", "one unit");
+    input.listeners.blur({ target: input });
+    await until(() => shown(input) === "8× faster", "the number and its unit");
+    assert.equal(typed(input), "8");
+});
+
+test("at rest the game's own is a word, and while its field is open the number behind it", async () => {
+    const part = strengthOf("w4 meals");
+    const input = part.field("w4.meals.Mcook");
+    assert.equal(shown(input), "Normal");
+    input.listeners.focus({ target: input });
+    await until(() => shown(input) === "1×", "the number");
+    input.listeners.blur({ target: input });
+    await until(() => shown(input) === "Normal", "the word");
+    const price = strengthOf("w5 gaming").field("w5.gaming.BoxCost");
+    assert.equal(shown(price), "Free");
+    price.listeners.focus({ target: price });
+    await until(() => shown(price) === "0× cheaper", "the number");
+    price.listeners.blur({ target: price });
+    await until(() => shown(price) === "Free", "the word");
+});
+
+test("a setting the injector has no default for starts from the game's own: Boost all leaves it, and says it saved", async () => {
+    // config.js only shows SF_costo in a comment; this player put it in config.custom.js.
+    const key = "w6.royal.SF_costo";
+    await put(key, "(t) => t");
+    await put("w6.royal.RatDMG", "(t) => t");
+    const part = strengthOf("w6 royal");
+    const boost = button(part, "Boost all");
+    assert.equal(shown(part.field(key)), "Normal");
+    press(boost);
+    await until(() => isNow(boost), "all boosted");
+    await until(() => lastBulkAction.val?.action.anchor === boost, "the Undo");
+    assert.doesNotMatch(text(byClass(part.node, "strength__alls")), /Couldn't/);
+    assert.equal(await stored("w6.royal.RatDMG"), "(t) => t * 2");
+    assert.equal(await stored(key), "(t) => t");
+
+    await type(part, key, "4", "success");
+    assert.equal(await stored(key), "(t) => t / 4", "its field sets it");
+    press(button(part, "All normal"));
+    await until(async () => (await stored(key)) === "(t) => t", "all normal");
+    press(boost);
+    await until(async () => (await stored(key)) === "(t) => t / 4", "her own value again");
 });

@@ -16,12 +16,18 @@ const {
     meaningOf,
     rawOf,
     storedOf,
-    sayRaw,
+    sayNumber,
     readRaw,
+    unitOf,
+    wordOf,
     stepRaw,
     codeState,
+    isCalm,
+    isFloors,
     hasStrength,
 } = await importRepo("src/ui/config/strengthWords.js");
+/** All a field says at rest: a word, or the number between its units. */
+const says = (meaning, raw) => wordOf(meaning, raw) || unitOf(meaning).join(sayNumber(meaning, raw));
 const { configDescriptions } = await importRepo("src/ui/config/configDescriptions.js");
 const { FUNCTION_TYPES, generateFunctionString, isFunction, parseFunction } = await importRepo(
     "src/ui/utils/functionParser.js"
@@ -102,6 +108,31 @@ test("the words fit their row and are the ones players use", () => {
     }
 });
 
+test("in a long list every value stands under a heading that holds it", () => {
+    const calm = Object.keys(STRENGTH_WORDS).filter(isCalm);
+    assert.equal(calm.length, 16);
+    assert.deepEqual(
+        problems(({ command, title }) => isCalm(command) && !title),
+        [],
+        "put it in a group of STRENGTH_WORDS"
+    );
+});
+
+test('"If your own value is higher, it stays" stands only over floors, whose fields say only the number', () => {
+    const floors = Object.keys(STRENGTH_WORDS).filter((command) => isCalm(command) && isFloors(command));
+    assert.deepEqual(floors, ["w4 mainframe", "w4 chipbonuses"]);
+    for (const { command, key, on } of rows) {
+        if (!floors.includes(command) || on !== undefined) continue;
+        const meaning = meaningOf(key, configDescriptions[key], valueOf(key));
+        assert.ok(meaning === "times" || meaning.startsWith("least"), key);
+        const raw = rawOf(meaning, valueOf(key));
+        if (raw === null) continue;
+        const said = wordOf(meaning, raw) || sayNumber(meaning, raw) + unitOf(meaning)[1];
+        assert.match(said, /^(Normal|[\d.,]+[%×]?)$/, said);
+        assert.equal(Number(readRaw(meaning, said)), raw, `"${said}" reads back`);
+    }
+});
+
 test("a value reads as words, and saves as what it was", () => {
     const shape = (value) => (isFunction(value) ? parseFunction(value) : value);
     for (const { key, note, on } of rows) {
@@ -119,7 +150,7 @@ test("a value reads as words, and saves as what it was", () => {
             assert.ok(note, `${key} is code: its line says what it does`);
             continue;
         }
-        const said = sayRaw(meaning, raw);
+        const said = says(meaning, raw);
         assert.doesNotMatch(said, /undefined|NaN|=>/, key);
         assert.equal(Number(readRaw(meaning, said)), raw, `${key}: "${said}" reads back`);
         assert.deepEqual(shape(storedOf(meaning, raw)), shape(value), `${key}: "${said}" saves as it was`);
@@ -127,9 +158,9 @@ test("a value reads as words, and saves as what it was", () => {
 });
 
 test("typed words, and what one press of − and + gives", () => {
-    assert.equal(sayRaw("price", 0), "Free");
-    assert.equal(sayRaw("price", 4), "4× cheaper");
-    assert.equal(sayRaw("times", 1), "Normal");
+    assert.equal(says("price", 0), "Free");
+    assert.equal(says("price", 4), "4× cheaper");
+    assert.equal(says("times", 1), "Normal");
     assert.equal(readRaw("price", "free"), "0");
     assert.equal(readRaw("times", " 8× "), "8");
     assert.equal(readRaw("times", "Normal"), "1");
@@ -148,6 +179,38 @@ test("typed words, and what one press of − and + gives", () => {
         "never below the game's own"
     );
     assert.equal(stepRaw("price", 0, 1), 0, "free is as cheap as it gets");
+});
+
+test("at least: a floor reads and saves as one number, 0 is the game's own", () => {
+    assert.equal(rawOf("least%", "(t) => Math.max(t, 1200)"), 1200);
+    assert.equal(says("least%", 1200), "At least 1,200%");
+    assert.equal(says("least×", 2), "At least 2×");
+    assert.equal(says("least", 0), "Normal");
+    assert.equal(storedOf("least", 0), NORMAL);
+    assert.equal(rawOf("least", NORMAL), 0);
+    assert.equal(storedOf("least", 1.5), "(t) => Math.max(t, 1.5)");
+    for (const typed of ["300", "300%", "at least 300%", "At least 300 %", " 300 "])
+        assert.equal(readRaw("least%", typed), "300", typed);
+    assert.equal(readRaw("least%", "normal"), "0");
+    for (const typed of ["", "abc", "-3", "free", "0,5", "1e6", "at least", "3% more"])
+        assert.equal(readRaw("least%", typed), null, typed);
+    // A chance is stored as a part of 1 and said in percent, without the rounding a computer adds.
+    for (const percent of [0.1, 7, 10, 29, 100]) {
+        const value = storedOf("leastChance", percent);
+        assert.doesNotMatch(value, /\d{6}/, value);
+        assert.equal(rawOf("leastChance", value), percent);
+    }
+    assert.equal(rawOf("leastChance", "(t) => Math.max(t, 0.1)"), 10);
+    for (const other of ["(t) => t * 2", "(t) => Math.min(t, 5)", "(t) => Math.max(22, t + 2)", "(t) => 7"])
+        assert.equal(rawOf("least", other), null, `${other} stays code`);
+    assert.deepEqual(
+        [0, 1.5, 19, 20, 195, 200, 1500].map((raw) => stepRaw("least", raw, 1)),
+        [1, 2, 20, 25, 200, 250, 1550]
+    );
+    assert.deepEqual(
+        [0, 1, 20, 25, 200, 250].map((raw) => stepRaw("least", raw, -1)),
+        [0, 0, 19, 20, 195, 200]
+    );
 });
 
 test("a value that is code is Boosted as the injector gives it, Custom once it was written", () => {
