@@ -2,27 +2,41 @@
  * Automation › Farming: every crop grown up to the top GMO goal, then the picked one on every plot. The farm's field as the
  * game lays it out, nine plots to a line and plot 1 at the bottom left; a press leaves a plot out or takes it back in.
  *
- * Reads readComputed("automation", "farming") (each plot's crop and growth, the Instagrows, what the account can grow) and
- * saves cheatConfig.automation.farmingSkipPlots, farmingFinalCrop, farmingInstagrow and farmingBeanHarvest.
+ * Its second tab has the Exotic Market's upgrades: the switched-on ones are bought while they are on offer, each up to its
+ * stop-at. The game's own market has the same marks on its cards (src/cheats/hooks/exoticMarket.js).
+ *
+ * Reads readComputed("automation", "farming") (each plot's crop and growth, the Instagrows, what the account can grow, the
+ * Exotic Market) and saves cheatConfig.automation.farmingSkipPlots, farmingFinalCrop, farmingInstagrow, farmingBeanHarvest
+ * and farmingExotic.
  */
 
 import van from "../../../vendor/van-1.6.0.js";
 import { definePage } from "../../../menu/menuModel.js";
 import { readComputed } from "../../../services/api.js";
 import { setIfChanged } from "../../../utils/index.js";
-import { getOrCreateState, joinClasses, useWriteStatus } from "../../../components/views/account/accountShared.js";
+import { formatTimeLeft } from "../../../utils/numberFormat.js";
+import {
+    cleanName,
+    getOrCreateState,
+    joinClasses,
+    normalCase,
+    useWriteStatus,
+} from "../../../components/views/account/accountShared.js";
 import { useSaid } from "../../../components/inPlace.js";
 import { saveFailureReason } from "../../../components/views/account/autoSave.js";
 import {
     AutomationStats,
+    createAutomationPicks,
     createAutomationSetting,
     useAutomationTab,
     usePicksBulk,
 } from "../../../components/views/account/automation.js";
 import {
     AutomationPress,
+    GroupPart,
     SettingSwitch,
     heldText,
+    pickThings,
     useAutomationPress,
 } from "../../../components/views/account/automationPress.js";
 import { GamePicture, loadPictures } from "../../../components/views/account/components/GamePicture.js";
@@ -42,6 +56,7 @@ const HANGING = [
     [30, 10],
 ]; // where a ripe one's crops hang on it, 20 px each
 const MEDAL = 6; // the Medal seed: not by Farming level
+const WEEK = 7 * 24 * 3600 * 1000; // ms
 const NONE = "-1"; // no crop picked: the plots stay as they are
 
 const FarmingAutomationTab = () => {
@@ -53,6 +68,29 @@ const FarmingAutomationTab = () => {
     const page = useAutomationPress();
     const grid = page.group("plots", { field: true, box: [116, 105] });
     const body = div(grid.node);
+    const exotics = new Map(); // MarketExoticInfo row -> state of its read
+    const exoticGrids = [page.group("exotic-offered"), page.group("exotic")];
+    const exoticShut = van.state(false); // the account hasn't opened the market
+    // The buy the farm is growing a crop for.
+    const nextBuyText = (next) => {
+        if (!next) return "";
+        const due =
+            next.wait === null ? "measuring how fast it grows" : `buys in about ${formatTimeLeft(next.wait / 3600)}`;
+        if (next.nextWeek) {
+            const name = normalCase(exotics.get(String(next.id)).val.name);
+            return `This week's buys are done. Growing ${cropName(next.crop)} for ${name}, on offer next week`;
+        }
+        const upgrade = normalCase(exotics.get(String(next.id)).val.name);
+        return `Growing ${cropName(next.crop)} for ${upgrade}: +${heldText(next.levels)} levels now, ${due}`;
+    };
+    const exoticBody = div(
+        p({ class: "press-switch__note", hidden: () => !exoticShut.val }, "The Exotic Market isn't open yet"),
+        p({ class: "press-switch__note", hidden: () => !stats.val?.next }, () => nextBuyText(stats.val?.next)),
+        ...["On offer this week", "Coming back, the soonest first"].map((title, i) =>
+            GroupPart({ title, hidden: () => !exoticGrids[i].ids.val.length }, exoticGrids[i].node)
+        )
+    );
+    const activeId = van.state("plots");
 
     // ---- The plots: in, or left out ----
     const isOut = (number) => [skip.get().value.val ?? []].flat().map(Number).includes(number);
@@ -120,9 +158,9 @@ const FarmingAutomationTab = () => {
     const tab = useAutomationTab({
         label: "Farming automation",
         cheats: [CHEAT],
-        shownIn: [body],
+        shownIn: [body, exoticBody],
         read: async (automation) => {
-            const [{ plots: rows, ...rest }, read] = await Promise.all([
+            const [{ plots: rows, exotic, ...rest }, read] = await Promise.all([
                 readComputed("automation", "farming"),
                 crops.val.length ? null : readSeeds(),
             ]);
@@ -131,7 +169,13 @@ const FarmingAutomationTab = () => {
                 crops.val = cropsOf(read);
             }
             rows.forEach((row, i) => setIfChanged(getOrCreateState(plots, i + 1, row), row));
-            setIfChanged(stats, rest);
+            setIfChanged(stats, {
+                ...rest,
+                buys: exotic && exotic.allowed - exotic.used,
+                weekStart: exotic?.weekStart,
+                next: exotic?.next ?? null,
+            });
+            picksExotic.sync(automation.farmingExotic);
             skip.sync(automation.farmingSkipPlots);
             finalCrop.sync(automation.farmingFinalCrop);
             instagrow.sync(automation.farmingInstagrow);
@@ -142,6 +186,15 @@ const FarmingAutomationTab = () => {
             const things = numbers.sort((a, b) => line(b) - line(a) || a - b).map(plotThing);
             await page.ready([...new Set(things.map(({ picture }) => picture()))]);
             grid.show(things);
+            exoticShut.val = !exotic;
+            const market = (exotic?.upgrades ?? []).sort(
+                (a, b) => (a.weeks ?? Infinity) - (b.weeks ?? Infinity) || a.id - b.id
+            );
+            await page.ready(market.map(({ crop }) => `crop:${crop}`));
+            for (const upgrade of market) setIfChanged(getOrCreateState(exotics, String(upgrade.id), upgrade), upgrade);
+            exoticGrids.forEach((group, i) =>
+                group.show(market.filter(({ offered }) => offered === (i === 0)).map(exoticThing))
+            );
             // After the first read, a strip at a time: the plots' own crops and the picked one, then the pick's.
             if (read)
                 void loadPictures(
@@ -162,6 +215,51 @@ const FarmingAutomationTab = () => {
         },
     });
     const { afterSave } = tab;
+    const picksExotic = createAutomationPicks("farmingExotic", { entry: tab.entries[0], afterSave });
+    const upgrades = pickThings({ picks: picksExotic, tab });
+    // When an upgrade is next on offer: its date, with the year where that is another one, or its month there on a tile.
+    const nextAt = ({ weeks }, onTile) => {
+        const at = new Date(stats.val.weekStart + weeks * WEEK);
+        const otherYear = at.getFullYear() !== new Date().getFullYear() && (!onTile || weeks > 26);
+        return at.toLocaleDateString([], {
+            month: "short",
+            ...(onTile && otherYear ? {} : { day: "numeric" }),
+            ...(otherYear ? { year: "numeric" } : {}),
+        });
+    };
+    const nextText = (upgrade) => {
+        const { offered, weeks } = upgrade;
+        const when =
+            weeks === null ? "not for years" : `${nextAt(upgrade)}, in ${weeks} ${weeks === 1 ? "week" : "weeks"}`;
+        return offered ? `On offer now, then again ${when}` : `Next on offer ${when}`;
+    };
+    const exoticThing = ({ id, name, crop }) => {
+        const state = exotics.get(String(id));
+        return upgrades.thing({
+            id: String(id),
+            name: normalCase(name),
+            picture: `crop:${crop}`,
+            level: () => state.val.level,
+            offNote: () => (state.val.weeks === null ? "Off" : `Next ${nextAt(state.val, true)}`),
+            bonus: () => cleanName(state.val.bonus),
+            facts: [
+                () => `Level ${state.val.level.toLocaleString("en-US")}`,
+                () => `${heldText(state.val.crops)} ${cropName(crop)}`,
+                () => nextText(state.val),
+            ],
+            waits: () => {
+                const { stopAt } = picksExotic.get(String(id));
+                if (stopAt.val !== null && state.val.level >= stopAt.val) return "At its stop level.";
+                return state.val.offered ? "" : "Bought in a week it is on offer.";
+            },
+        });
+    };
+    const exoticBulk = usePicksBulk({
+        targets: () => [[upgrades.picks, exoticGrids.flatMap(({ ids }) => ids.val)]],
+        words: ["upgrade", "upgrades"],
+        waiting: tab.waiting,
+        loading: () => tab.loading.val,
+    });
     const skip = createAutomationSetting("farmingSkipPlots", { afterSave });
     const finalCrop = createAutomationSetting("farmingFinalCrop", { afterSave });
     const instagrow = createAutomationSetting("farmingInstagrow", { afterSave });
@@ -252,12 +350,17 @@ const FarmingAutomationTab = () => {
         page,
         title: "Farming",
         description:
-            "Grows every crop you have to your best GMO upgrade's goal, then the crop you pick. Press a plot to leave it out.",
-        total: AutomationStats(() => (stats.val ? [[heldText(stats.val.instagrows), "Instagrows"]] : [])),
+            "Grows every crop you have to your best GMO upgrade's goal, then the crop you pick. Press a plot to leave it out. Buys the Exotic Market upgrades you switch on.",
+        total: AutomationStats(() => {
+            if (!stats.val) return [];
+            if (activeId.val === "plots") return [[heldText(stats.val.instagrows), "Instagrows"]];
+            return stats.val.buys === null ? [] : [[heldText(stats.val.buys), "buys left"]];
+        }),
         what: "the farm",
         name: "Plot",
         views: [
             {
+                id: "plots",
                 tab,
                 bulk: {
                     ...bulk,
@@ -287,12 +390,25 @@ const FarmingAutomationTab = () => {
                 ],
                 resave: skip.resave,
             },
+            {
+                id: "exotic",
+                tab,
+                bulk: exoticBulk,
+                word: (n) => (n === 1 ? "upgrade" : "upgrades"),
+                things: () => exoticGrids.flatMap((group) => group.things()),
+                resave: picksExotic.resave,
+            },
         ],
-        body,
+        tabs: [
+            { id: "plots", label: "Plots", body },
+            { id: "exotic", label: "Exotic Market", body: exoticBody },
+        ],
+        activeId,
         state: { loading: tab.loading, error: tab.error },
         load: tab.load,
-        busy: () => tab.loading.val,
+        busy: () => tab.loading.val || exoticBulk.busy(),
         clear: () => {
+            upgrades.clear();
             failure.val = {};
             pressSaid.clear();
         },
@@ -315,6 +431,8 @@ export default definePage({
         "Medal crops",
         "Magic beans",
         "Evolution",
+        "Exotic Market",
+        "Stop at",
     ],
     component: FarmingAutomationTab,
 });
