@@ -301,6 +301,11 @@ defineCheat({
             description:
                 "Automation: Farming harvests the picked crop (farmingFinalCrop) when that gives the most crops over time, for the bean trade. false leaves it to overgrow.",
         },
+        farmingExotic: {
+            default: [],
+            description:
+                'Automation: Exotic Market upgrades Farming buys while they are on offer, { id: "row", on, stopAt }; stopAt is the level it goes to, none means no limit. Of several, the furthest from its goal goes first. Farming grows their crops on every plot first and spreads the week\'s buys out, for the most levels a buy.',
+        },
         farmingFinalCrop: {
             default: 229,
             description:
