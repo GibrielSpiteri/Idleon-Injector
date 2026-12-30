@@ -1,6 +1,7 @@
 // Automation › Farming (#792) on the fake game: the farm's plots as its field has them, a press leaves one out or takes it
 // back in (cheatConfig.automation.farmingSkipPlots, plain plot numbers), and the crop, Instagrow and bean settings.
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { importRepo } from "./known-bugs/index.mjs";
 import { automationTabKit } from "./automation-tab-kit.mjs";
@@ -93,7 +94,18 @@ test("the crop is picked by its name, and Nothing leaves the plots", async () =>
     assert.match(text(opener), /Nothing/);
 });
 
-test("Exotic Market: what is on offer stands first, and a press and a stop-at save its mark, not starting Farming", async () => {
+// The game side of the Exotic Market comes in a PR of its own (#858): the tab's own test runs once it is there.
+const buying = existsSync(new URL("../src/cheats/helpers/automation/exotic.js", import.meta.url));
+
+test("Exotic Market: without its game side, the tab says so and the plots still load", { skip: buying }, () => {
+    const said = kit.byClass(tab, "press-switch__note").filter((line) => !line.hidden);
+    assert.ok(said.some((line) => text(line) === "This version can't buy from the Exotic Market yet"));
+    assert.ok(kit.tile(tab, "Plot 1"));
+});
+
+const offered =
+    "Exotic Market: what is on offer stands first, and a press and a stop-at save its mark, not starting Farming";
+test(offered, { skip: !buying && "needs the game side (#858)" }, async () => {
     const parts = kit
         .byClass(tab, "press-part")
         .map((part) => kit.byClass(part, "press-tile__name").map((name) => text(name).replace(/\u00a0/g, " ")));

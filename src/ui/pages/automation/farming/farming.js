@@ -70,7 +70,7 @@ const FarmingAutomationTab = () => {
     const body = div(grid.node);
     const exotics = new Map(); // MarketExoticInfo row -> state of its read
     const exoticGrids = [page.group("exotic-offered"), page.group("exotic")];
-    const exoticShut = van.state(false); // the account hasn't opened the market
+    const exoticShut = van.state(""); // why the market has nothing to show
     // The buy the farm is growing a crop for.
     const nextBuyText = (next) => {
         if (!next) return "";
@@ -84,7 +84,7 @@ const FarmingAutomationTab = () => {
         return `Growing ${cropName(next.crop)} for ${upgrade}: +${heldText(next.levels)} levels now, ${due}`;
     };
     const exoticBody = div(
-        p({ class: "press-switch__note", hidden: () => !exoticShut.val }, "The Exotic Market isn't open yet"),
+        p({ class: "press-switch__note", hidden: () => !exoticShut.val }, () => exoticShut.val),
         p({ class: "press-switch__note", hidden: () => !stats.val?.next }, () => nextBuyText(stats.val?.next)),
         ...["On offer this week", "Coming back, the soonest first"].map((title, i) =>
             GroupPart({ title, hidden: () => !exoticGrids[i].ids.val.length }, exoticGrids[i].node)
@@ -171,11 +171,12 @@ const FarmingAutomationTab = () => {
             rows.forEach((row, i) => setIfChanged(getOrCreateState(plots, i + 1, row), row));
             setIfChanged(stats, {
                 ...rest,
-                buys: exotic && exotic.allowed - exotic.used,
+                buys: exotic ? exotic.allowed - exotic.used : null,
                 weekStart: exotic?.weekStart,
                 next: exotic?.next ?? null,
             });
-            picksExotic.sync(automation.farmingExotic);
+            // Undefined where the game side has no Exotic Market buying (null: the account hasn't opened the market).
+            if (exotic !== undefined) picksExotic.sync(automation.farmingExotic);
             skip.sync(automation.farmingSkipPlots);
             finalCrop.sync(automation.farmingFinalCrop);
             instagrow.sync(automation.farmingInstagrow);
@@ -186,7 +187,12 @@ const FarmingAutomationTab = () => {
             const things = numbers.sort((a, b) => line(b) - line(a) || a - b).map(plotThing);
             await page.ready([...new Set(things.map(({ picture }) => picture()))]);
             grid.show(things);
-            exoticShut.val = !exotic;
+            if (exotic) exoticShut.val = "";
+            else
+                exoticShut.val =
+                    exotic === null
+                        ? "The Exotic Market isn't open yet"
+                        : "This version can't buy from the Exotic Market yet";
             const market = (exotic?.upgrades ?? []).sort(
                 (a, b) => (a.weeks ?? Infinity) - (b.weeks ?? Infinity) || a.id - b.id
             );
