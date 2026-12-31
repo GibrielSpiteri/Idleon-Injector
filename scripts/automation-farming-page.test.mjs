@@ -111,7 +111,7 @@ test(offered, { skip: !buying && "needs the game side (#858)" }, async () => {
         .map((part) => kit.byClass(part, "press-tile__name").map((name) => text(name).replace(/\u00a0/g, " ")));
     assert.deepEqual([parts[0].length, parts[0][0], parts[0].at(-1)], [8, "Sproutluck I", "Geneology IV"], "on offer");
     assert.deepEqual([parts.at(-1).length, parts.at(-1).at(-1)], [52, "Pommelion Seed"]);
-    assert.match(note(tab, "Sproutluck III"), /^Next \w+/);
+    assert.equal(note(tab, "Sproutluck III"), "On offer");
     const side = await kit.thing(tab, "Sproutluck III");
     assert.match(text(side), /On offer now, then again .+, in 1 week/);
     await kit.type(side, "12000");
@@ -134,4 +134,19 @@ test(offered, { skip: !buying && "needs the game side (#858)" }, async () => {
     await kit.button(tab, "Refresh").listeners.click({ preventDefault() {} });
     await until(() => /Growing .+ for Sproutluck III: \+.+ levels now, measuring/.test(text(tab)), "what it grows for");
     forgetExotic();
+});
+
+test("Exotic Market: changing a switch keeps marks and goals edited in the game", { skip: !buying }, async () => {
+    const { cheatConfig } = await importRepo("src/cheats/core/state.js");
+    const other = { id: "4", on: true, stopAt: 700 };
+    cheatConfig.automation.farmingExotic = [{ id: "2", on: true, stopAt: 900 }, other];
+    const side = await kit.thing(tab, "Sproutluck III");
+    const box = kit.byClass(side, "press-switch")[0];
+    await kit.flip(box, false);
+    assert.deepEqual(kit.fileSent("farmingExotic"), [{ id: "2", on: false, stopAt: 900 }, other]);
+    kit.fake.serverCopyOnly = true;
+    const before = kit.updates.length;
+    await kit.flip(box, true);
+    assert.equal(kit.updates.length, before, "don't overwrite the game from a stale server copy");
+    kit.fake.serverCopyOnly = false;
 });
