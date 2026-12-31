@@ -131,6 +131,11 @@ function buy(s) {
         const level = levelOf(next.id);
         if (level < next.to) {
             tab(s, 1);
+            // The very same button spends an Op Doubler in this mode.
+            if (Number(G[244]) === 1) {
+                note = "Turn off Op Doubler mode to resume buying with Bloodcells";
+                return;
+            }
             const top = Math.min(next.place, Number(G[217]));
             G[215] = top; // scrolled to it, for this press; the menu works its scroll out again every frame
             press(s, 778, 88 + 67 * (next.place - top));

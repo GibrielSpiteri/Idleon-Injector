@@ -491,7 +491,7 @@ function trained(state, cells, hits, expPerHit) {
  *
  * Buying is greedy (the best gain for its price each time). Slot unlocks and Viruses are only worth buying with a new
  * layout, so they count only with `dishes` from betterDishes; a step that changes the dish carries it as `dish`. It
- * doesn't buy new cells.
+ * buys new cells only as prerequisites and keeps the existing layout until the next search.
  */
 export async function planOperations(state, cells, { steroid = true, most = 40, pause = null, dishes = null } = {}) {
     const byId = upgradesById(state);
@@ -504,12 +504,11 @@ export async function planOperations(state, cells, { steroid = true, most = 40, 
         return row[Math.min(more(15), row.length - 1)];
     };
     const operation = (levels, fever) => {
-        const key = [FEVERS.indexOf(fever), ...[8, 13, 15, 28, 29, 35].map((id) => levels[id])].join();
+        const key = [FEVERS.indexOf(fever), ...[8, 13, 14, 15, 28, 29, 35, 36].map((id) => levels[id])].join();
         if (!cache.has(key)) cache.set(key, operate(dishFor(levels).cells, battle(state, levels, fever, { steroid })));
         return cache.get(key);
     };
-    const feverCount = Math.min(FEVERS.length, (levelsOf(state)[16] ?? 0) * (byId.get(16)?.each ?? 0));
-    const open = (id) => id < feverCount;
+    const open = (run, id) => id < (run.levels[16] ?? 0) * (byId.get(16)?.each ?? 0);
     const start = {
         levels: levelsOf(state),
         blood: state.blood,
@@ -526,7 +525,7 @@ export async function planOperations(state, cells, { steroid = true, most = 40, 
         return { fever, damage, blood: damage * by.blood, hits: fought.hits, exp: by.exp };
     };
     const strongest = (run, better = "damage") => {
-        const fevers = FEVERS.filter((_, id) => id > 0 && open(id));
+        const fevers = FEVERS.filter((_, id) => open(run, id) && (id > 0 || !open(run, 1)));
         const plays = (fevers.length ? fevers : [NO_FEVER]).map((fever) => play(run, fever));
         return plays.reduce((top, one) => (one[better] > top[better] ? one : top));
     };
@@ -543,21 +542,36 @@ export async function planOperations(state, cells, { steroid = true, most = 40, 
                 const { id } = upgrade;
                 const level = run.levels[id];
                 if (!ids.includes(id) || !upgrade.open || (upgrade.max !== null && level >= upgrade.max)) return;
-                if (place > 0 && !(run.levels[state.upgrades[place - 1].id] >= 1)) return;
-                const cost = upgrade.cost * price * upgrade.growth ** (level - upgrade.level);
+                let cost = upgrade.cost * price * upgrade.growth ** (level - upgrade.level);
                 if (cost > run.blood) return;
-                const gained = gain({ ...run.levels, [id]: level + 1 }) - now;
+                // Each shelf entry needs one level of its predecessor. Price and score the entire
+                // chain before buying any of it, including unlocks with no direct benefit.
+                const levels = { ...run.levels, [id]: level + 1 };
+                let first = place;
+                while (first > 0) {
+                    const prior = state.upgrades[first - 1];
+                    if (run.levels[prior.id] >= 1) break;
+                    if (!prior.open || prior.max === 0) return;
+                    cost += prior.cost * price;
+                    if (cost > run.blood) return;
+                    levels[prior.id] = 1;
+                    first--;
+                }
+                const gained = gain(levels) - now;
                 if (!(gained > 0) || !worthIt(gained, cost, id)) return;
-                if (!top || gained / cost > top.gained / top.cost) top = { id, cost, gained };
+                if (!top || gained / cost > top.gained / top.cost) top = { first, place, cost, gained };
             });
             if (!top) break;
-            run.blood -= top.cost;
-            run.levels = { ...run.levels, [top.id]: run.levels[top.id] + 1 };
-            const line = bought.get(top.id) ?? { id: top.id, name: byId.get(top.id).name, cost: 0 };
-            line.from ??= run.levels[top.id] - 1;
-            line.to = run.levels[top.id];
-            line.cost += top.cost;
-            bought.set(top.id, line);
+            for (let i = top.first; i <= top.place; i++) {
+                const { id, name, cost, growth, level } = state.upgrades[i];
+                const from = run.levels[id];
+                const paid = cost * price * growth ** (from - level);
+                run.blood -= paid;
+                const line = bought.get(id) ?? { id, name, from, cost: 0 };
+                line.to = ++run.levels[id];
+                line.cost += paid;
+                bought.set(id, line);
+            }
         }
         return [...bought.values()];
     };
@@ -581,7 +595,8 @@ export async function planOperations(state, cells, { steroid = true, most = 40, 
             const seen = all.get(line.id);
             all.set(line.id, seen ? { ...seen, to: line.to, cost: seen.cost + line.cost } : line);
         }
-        return [...all.values()].sort((a, b) => b.cost - a.cost);
+        // Autoplay presses the buttons in this order. A costly upgrade may still be locked.
+        return [...all.values()];
     };
 
     // `wanted`: the levels an earlier playing out ended with, bought as soon as they can be paid for.
@@ -594,7 +609,7 @@ export async function planOperations(state, cells, { steroid = true, most = 40, 
             const last = i === earning;
             const lists = [];
             // As training counts for the cells' next levels, the EXP operations come first.
-            const wantsExp = !last && i < training && open(3);
+            const wantsExp = !last && i < training && open(run, 3);
             const left = earning - i;
             if (!last) {
                 const bloodOf = (levels) => strongest({ ...run, levels }, "blood").blood;

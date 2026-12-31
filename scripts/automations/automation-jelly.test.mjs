@@ -148,6 +148,22 @@ test("it buys the planner's upgrades before Start, wherever they are on the shel
     await off();
 });
 
+test("Op Doubler mode pauses purchases until the player switches back to Bloodcells", async () => {
+    const { cellsOf, outcome, FEVERS } = await importRepo("src/cheats/helpers/jellyPlan.js");
+    const base = stateOf();
+    setGame({ hp: Math.max(...FEVERS.slice(1).map((fever) => outcome(base, cellsOf(base), { fever }).damage)) });
+    G[244] = 1;
+    await on();
+    await seconds(30);
+    assert.deepEqual([game.bought, game.started], [[], []]);
+    assert.match(status(), /Op Doubler/);
+    G[244] = 0;
+    await seconds(30, () => game.started.length === 1);
+    assert.ok(game.bought.length > 0);
+    assert.equal(game.started.length, 1);
+    await off();
+});
+
 test("an upgrade the game won't sell is passed over, and it plays on", async () => {
     const { cellsOf, outcome, FEVERS } = await importRepo("src/cheats/helpers/jellyPlan.js");
     const base = stateOf();
