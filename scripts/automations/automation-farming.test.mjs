@@ -723,7 +723,7 @@ const market = ({
     context["scripts.ActorEvents_579"]._customBlock_FarmingStuffs = (what, a, b) => {
         if (what === "ExoticPurchasesAllowed") return 10;
         if (what === "PCTofExoticPurchasesFREE") return 50;
-        if (what === "ExoticLVQTY") return a >= 1 ? 100 + b : 0;
+        if (what === "ExoticLVQTY") return a > 1 ? 100 + b : 0;
         if (what === "ExoticBonusQTY") return a === 39 ? 0 : 12.345;
         return farmStuff(what, a, b);
     };
@@ -736,6 +736,28 @@ const lots = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i, 1e6]));
 
 // In the week's last hour the buys left are made at once, one a tick, with the crops there are.
 const LAST_HOUR = WEEK - 3000;
+
+test("exotic: a free buy skips a crop worth no levels in the last hour", async () => {
+    for (const empty of [0, 1]) {
+        market({ picks: [mark(2, 500), mark(3)], crops: { ...lots, 2: empty }, at: LAST_HOUR });
+        await turnOn();
+        tick();
+        assert.deepEqual(levels(2, 3), [0, 103]);
+        assert.equal(farming().error, null);
+        await turnOff();
+    }
+});
+
+test("exotic: ignore undiscovered crops and select the target before touching a plot", async () => {
+    const crops = { ...lots };
+    delete crops[2];
+    market({ picks: [mark(2, 500), mark(3)], crops, plots: [plot(0, 3, { growth: 45 })] });
+    settings({ farmingFinalCrop: 5 });
+    await turnOn();
+    tick();
+    assert.deepEqual(gga.FarmPlot[0].slice(0, 4), [0, 45, 3, 1]);
+    await turnOff();
+});
 
 test("exotic: marked upgrades on offer rise together, each up to its goal, and nothing else is bought", async () => {
     // 3's goal is twice 2's; 5 isn't marked, 40 isn't on offer.
@@ -856,7 +878,7 @@ test("exotic: with the week's buys spent it grows for the marked upgrades of nex
 const SPEED = 1e10;
 const CLIMB = 300;
 const LEVELS = (crops) => (crops >= 1 ? 35 * Math.log10(crops) : 0); // the live formula, about
-async function playWeek({ from, used, step = 30, ...given }) {
+async function playWeek({ from, used, step = 30, online = () => true, reachable = () => true, ...given }) {
     const { buyExotic, exoticCrop, exoticGrew, forgetExotic } = await importRepo("src/cheats/helpers/automation/exotic.js"); // prettier-ignore
     market({ ...given, used, at: from });
     const stuffs = context["scripts.ActorEvents_579"]._customBlock_FarmingStuffs;
@@ -867,10 +889,11 @@ async function playWeek({ from, used, step = 30, ...given }) {
     let climb = 0;
     const times = [];
     for (let at = from; at < WEEK; at += step) {
+        if (!online(at)) continue;
         gga.TimeAway.h.GlobalTime = 10 * WEEK + at;
         const crop = exoticCrop();
         if (crop !== on) [on, climb] = [crop, CLIMB];
-        else if (crop !== null && (climb -= step) < 0) {
+        else if (crop !== null && reachable(crop) && (climb -= step) < 0) {
             gga.FarmCrop.h[crop] += SPEED * step;
             exoticGrew(crop, SPEED * step);
         }
@@ -881,8 +904,8 @@ async function playWeek({ from, used, step = 30, ...given }) {
     return { total: gga.FarmUpg.slice(20).reduce((sum, level) => sum + level, 0), times };
 }
 
-test("exotic: the paid buys left are spread over the time left, close to the most levels there are", async () => {
-    const hours = 26 * 3600;
+test("exotic: the paid buys share a short time left, close to the most levels there are", async () => {
+    const hours = 9 * 3600;
     const picks = [1, 2, 3, 4, 5].map((id) => mark(id, 10000));
     const { total, times } = await playWeek({ from: WEEK - hours, used: 12, picks, crops: lots });
     assert.equal(times.length, 9, "none is lost");
@@ -891,20 +914,36 @@ test("exotic: the paid buys left are spread over the time left, close to the mos
     assert.ok(total > 2 * (5 * LEVELS(1e6) + 4 * LEVELS(1e5)) * 0.9, "far more than buying at once");
 });
 
-test("exotic: a whole week grows the crops of the free buys first, then makes those at once", async () => {
-    const { total, times } = await playWeek({ from: 0, used: 0, picks: [mark(1), mark(2)], crops: lots });
+test("exotic: four hours a day with no final day still spends the week's buys", async () => {
+    const { total, times } = await playWeek({
+        from: 0,
+        used: 0,
+        picks: [mark(1), mark(2)],
+        crops: lots,
+        online: (at) => at < 6 * 86400 && at % 86400 < 4 * 3600,
+    });
     assert.equal(times.length, 21);
     assert.ok(times[11] - times[0] <= 12 * 30, "the 12 free ones, one after another");
-    assert.ok(times[0] > 0.45 * WEEK && times[0] < 0.7 * WEEK, `at ${times[0] / WEEK} of the week`);
-    // 14 buys (the 12 free, and the first of each that takes the crop) and 7 more: a 21st of the time for each.
-    const most = 14 * LEVELS((7 / 21) * WEEK * SPEED) + 7 * LEVELS((1 / 21) * WEEK * SPEED);
-    assert.ok(total > 0.99 * most && total < 1.01 * most, `${total} of ${most}`);
+    assert.ok(times[0] < 4 * 3600, "free buys in the first session");
+    assert.ok(total >= 0.99 * 21 * LEVELS(3600 * SPEED), "still grows an hour's worth for each buy");
 });
 
-test("exotic: a goal that few buys reach gives each of them more time, and marking a crop with plenty buys soon", async () => {
+test("exotic: a crop the plots never reach doesn't hold up other buys", async () => {
+    const { times } = await playWeek({
+        from: 0,
+        used: 0,
+        picks: [mark(1), mark(2)],
+        crops: { ...lots, 1: 0 },
+        reachable: (crop) => crop !== 1,
+        online: (at) => at < 86400,
+    });
+    assert.equal(times.length, 21);
+});
+
+test("exotic: a small goal caps the wait too, and marking a crop with plenty buys soon", async () => {
     const few = await playWeek({ from: WEEK - 26 * 3600, used: 12, picks: [mark(1, 900)], crops: lots });
     assert.equal(few.times.length, 2, "two buys do it");
-    assert.ok(few.times[0] > WEEK - 16 * 3600);
+    assert.ok(few.times[0] < WEEK - 24 * 3600);
     const plenty = { ...lots, 1: 1e16 };
     const rich = await playWeek({ from: WEEK - 26 * 3600, used: 12, picks: [mark(1), mark(2)], crops: plenty });
     assert.ok(rich.times[0] < WEEK - 24.5 * 3600, "no longer than measuring takes");

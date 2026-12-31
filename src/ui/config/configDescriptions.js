@@ -124,7 +124,7 @@ export const configDescriptions = {
     "cheatConfig.automation.farmingBeanHarvest":
         "Automation: Farming harvests the picked crop (farmingFinalCrop) when that gives the most crops over time, for the bean trade. false leaves it to overgrow.",
     "cheatConfig.automation.farmingExotic":
-        'Automation: Exotic Market upgrades Farming buys while they are on offer, { id: "row", on, stopAt }; stopAt is the level it goes to, none means no limit. Of several, the furthest from its goal goes first. Farming grows their crops on every plot first and spreads the week\'s buys out, for the most levels a buy.',
+        'Automation: Exotic Market upgrades Farming buys while on offer, { id: "row", on, stopAt }. No stopAt means no limit. The furthest from its goal goes first. Farming uses available plots to grow up to an hour’s worth of each crop before buying. Paid buys use the whole stock of that crop.',
     "cheatConfig.automation.farmingFinalCrop":
         "Automation: the crop Farming grows on every plot it uses once every crop has the GMO goal, by its number (229 is the last Glassy crop). null or a negative number leaves the plots as they are.",
     "cheatConfig.automation.outposts":

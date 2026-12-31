@@ -7,7 +7,17 @@ import { loadHookGame } from "./game-double.mjs";
 const { context, gga, game, setup, state } = await loadHookGame();
 
 let onKey = null;
-const frame = { addEventListener: (_, run) => (onKey = run), removeEventListener: () => (onKey = null) };
+let onRelease = null;
+const frame = {
+    addEventListener(type, run) {
+        if (type === "keydown") onKey = run;
+        if (type === "keyup") onRelease = run;
+    },
+    removeEventListener(type) {
+        if (type === "keydown") onKey = null;
+        if (type === "keyup") onRelease = null;
+    },
+};
 globalThis.document = { ...globalThis.document, defaultView: frame, querySelectorAll: () => [] };
 
 let clicks = 0;
@@ -71,8 +81,19 @@ test("a mark asks for its goal at once, and typing replaces the one it starts wi
     click(screen, MARK);
     assert.deepEqual(picks(), [{ id: "14", on: true, stopAt: 11000 }], "the next full thousand");
     assert.deepEqual(draw(screen), ["11,000_"]);
+    let blocked = false;
+    onRelease({
+        key: "i",
+        type: "keyup",
+        preventDefault() {},
+        stopImmediatePropagation() {
+            blocked = true;
+        },
+    });
+    assert.ok(blocked);
     press("2", "5", "x", "0", "0", "9", "Backspace", "0", "Enter");
     assert.equal(onKey, null, "the keys are the game's again");
+    assert.equal(onRelease, null);
     assert.deepEqual(picks(), [{ id: "14", on: true, stopAt: 25000 }]);
     assert.deepEqual(draw(screen), ["To 25,000"]);
     assert.deepEqual(logged.mock.calls.at(-1).arguments, [

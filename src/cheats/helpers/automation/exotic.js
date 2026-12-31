@@ -13,7 +13,8 @@
  * - Ten times the crop adds the same levels to a buy whatever there was, so the week's time is shared out evenly over
  *   the buys left (plan): the farmer grows one marked upgrade's crop at a time on every plot, how fast is measured, and
  *   the buy comes once its crop holds its share of the time's growth. The free buys use one crop many times over, so
- *   the crops they need are all grown first, each for as long as it has buys, and then the free buys come at once.
+ *   the crops they need are all grown first, then the free buys come at once. Cap each stockpile at an hour of
+ *   production so short sessions make progress without counting on the player being online near reset.
  * - An hour before the week ends everything left is bought: buys left over are lost.
  * - With the week's buys spent (or nothing marked left to buy) it grows the crops of the marked upgrades that next week
  *   offers, by the same plan, so that week starts with them.
@@ -29,6 +30,8 @@ import { inMap } from "./engine.js";
 const WEEK = 604800;
 const LAST = 3600; // s before the week's end when the buys left are made with what is there
 const MEASURED = 120; // s a crop has to be grown before its speed counts
+const STOCK = 3600; // seconds of production per stockpile, including a crop shared by free buys
+const STALLED = 900; // seconds online without reaching the crop or harvesting any
 const SLOTS = 8;
 const UPGRADES = 60; // rows of MarketExoticInfo the game rolls from
 const FIRST = 20; // FarmUpg index of row 0
@@ -93,12 +96,13 @@ function startWeek() {
 }
 
 const goalOf = (row) => pickOf(row).stopAt ?? Infinity;
-const canGrow = (row, farmer) => farmer.canGrow(Number(cropOf(row)));
+const retryAt = new Map();
+const canGrow = (row, farmer) => !(retryAt.get(row) > now()) && farmer.canGrow(Number(cropOf(row)));
+const payable = (row) => cropsOf(row) > 1 && farm("ExoticLVQTY", cropsOf(row), row) > 0;
 /** The marked upgrades a week offers below their goal, with a crop to buy them with. */
 const wanted = (farmer, week) =>
     offersOf(week).filter(
-        (row) =>
-            isReal(row) && pickOf(row)?.on && levelOf(row) < goalOf(row) && (cropsOf(row) >= 1 || canGrow(row, farmer))
+        (row) => isReal(row) && pickOf(row)?.on && levelOf(row) < goalOf(row) && (payable(row) || canGrow(row, farmer))
     );
 
 /** The next upgrade to buy at these levels: the smallest share of its goal, then the lowest without one. */
@@ -113,6 +117,7 @@ let focus = null; // the row whose crop the farmer grows now
 let forNextWeek = false; // whether that is for next week
 const grown = new Map(); // each crop's { seconds, amount } grown on the farmer's plots, for its speed
 let last = 0; // when the last tick was
+let idle = 0;
 
 /** The crop the farmer grows on every plot for the next buy, or null. */
 export const exoticCrop = () => (focus === null ? null : Number(cropOf(focus)));
@@ -121,10 +126,18 @@ export const exoticCrop = () => (focus === null ? null : Number(cropOf(focus)));
  * wait. Once it grows for next week, it is.
  */
 export const exoticCrops = () =>
-    (forNextWeek ? [] : offersOf(thisWeek())).flatMap((row) => (pickOf(row)?.on ? [Number(cropOf(row))] : []));
-export const forgetExotic = () => void (focus = null);
+    (forNextWeek ? [] : offersOf(thisWeek())).flatMap((row) =>
+        pickOf(row)?.on && levelOf(row) < goalOf(row) ? [Number(cropOf(row))] : []
+    );
+export function forgetExotic() {
+    focus = null;
+    last = idle = 0;
+    grown.clear();
+    retryAt.clear();
+}
 /** The farmer harvested so many of a crop. */
 export function exoticGrew(crop, amount) {
+    if (crop === exoticCrop() && amount > 0) idle = 0;
     const its = grown.get(crop);
     if (its) its.amount += amount;
 }
@@ -137,7 +150,7 @@ const speedOf = (row) => {
 const worthOf = (row) => (speedOf(row) ? cropsOf(row) / speedOf(row) : 0);
 
 /**
- * The buys left this week as they are likely to go: `next` is the first, `needs` each upgrade with a crop to grow
+ * The buys left this week as they are likely to go: `needs` lists each upgrade with a crop to grow
  * now: how many buys that crop is for and the seconds of growing it should be worth by then. A crop that is worth more
  * already leaves its time to the others.
  */
@@ -175,22 +188,34 @@ function plan(farmer, next = false) {
         short = still;
     }
     for (const need of needs) {
-        need.wait = Math.max(0, need.buys * each - worthOf(need.row));
-        need.ready = time === 0 || !canGrow(need.row, farmer) || (speedOf(need.row) > 0 && need.wait === 0);
+        need.wait = Math.max(0, Math.min(STOCK, need.buys * each) - worthOf(need.row));
+        need.ready = !canGrow(need.row, farmer) || (speedOf(need.row) > 0 && need.wait === 0 && payable(need.row));
     }
-    return { isFree, needs, next: order[0] };
+    return { isFree, needs };
 }
 
 /** The upgrade to buy now, if any; else `focus` is the one to grow for. */
 function choose(farmer) {
-    forNextWeek = buysUsed() >= farm("ExoticPurchasesAllowed") || !wanted(farmer, thisWeek()).length;
-    const { isFree, needs, next } = plan(farmer, forNextWeek);
+    const rows = wanted(farmer, thisWeek());
+    forNextWeek = buysUsed() >= farm("ExoticPurchasesAllowed") || !rows.length;
+    // At reset rank only upgrades that pay out, even if the preferred crop is still growing.
+    if (!forNextWeek && WEEK - (now() % WEEK) <= LAST) {
+        const row = nextOf(rows.filter(payable), new Map(rows.map((id) => [id, levelOf(id)])));
+        if (row !== undefined) {
+            focus = null;
+            idle = 0;
+            return row;
+        }
+    }
+    const { isFree, needs } = plan(farmer, forNextWeek);
     const growing = needs.filter((need) => !need.ready && canGrow(need.row, farmer));
     // It stays on a crop until that is ready: the plots take minutes to climb to another.
-    if (!growing.some(({ row }) => row === focus)) focus = growing[0]?.row ?? null;
-    if (forNextWeek) return undefined;
-    if (isFree) return growing.length ? undefined : next;
-    return needs.find(({ ready, row }) => ready && cropsOf(row) >= 1)?.row;
+    if (!growing.some(({ row }) => row === focus)) {
+        focus = growing[0]?.row ?? null;
+        idle = 0;
+    }
+    if (forNextWeek || (isFree && growing.length)) return undefined;
+    return needs.find(({ ready, row }) => ready && payable(row))?.row;
 }
 
 const saveChance = () => Math.min(0.5, farm("ExoticBonusQTY", SAVE_BUY) / 100);
@@ -225,9 +250,15 @@ export function buyExotic(farmer) {
     last = now();
     if (!isOn()) return forgetExotic();
     const crop = exoticCrop();
-    if (crop !== null && farmer.on(crop)) {
-        if (!grown.has(crop)) grown.set(crop, { seconds: 0, amount: 0 });
-        else grown.get(crop).seconds += passed;
+    if (crop !== null) {
+        idle += passed;
+        if (farmer.on(crop)) {
+            if (!grown.has(crop)) {
+                grown.set(crop, { seconds: 0, amount: 0 });
+                idle = 0;
+            } else grown.get(crop).seconds += passed;
+        }
+        if (idle >= STALLED) retryAt.set(focus, now() + STOCK);
     }
     const row = choose(farmer);
     if (row === undefined) return;

@@ -304,7 +304,7 @@ defineCheat({
         farmingExotic: {
             default: [],
             description:
-                'Automation: Exotic Market upgrades Farming buys while they are on offer, { id: "row", on, stopAt }; stopAt is the level it goes to, none means no limit. Of several, the furthest from its goal goes first. Farming grows their crops on every plot first and spreads the week\'s buys out, for the most levels a buy.',
+                'Automation: Exotic Market upgrades Farming buys while on offer, { id: "row", on, stopAt }. No stopAt means no limit. The furthest from its goal goes first. Farming uses available plots to grow up to an hour’s worth of each crop before buying. Paid buys use the whole stock of that crop.',
         },
         farmingFinalCrop: {
             default: 229,

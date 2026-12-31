@@ -34,7 +34,8 @@ const TICK = [[3, 7], [5, 9], [7, 7], [9, 5], [11, 3]]; // prettier-ignore
 const pages = () => [document, ...[...document.querySelectorAll("#app iframe")].map((frame) => frame.contentDocument)];
 const listen = (on) => {
     for (const page of pages().filter(Boolean))
-        page.defaultView[on ? "addEventListener" : "removeEventListener"]("keydown", onKey, true);
+        for (const type of ["keydown", "keyup", "keypress"])
+            page.defaultView[on ? "addEventListener" : "removeEventListener"](type, onKey, true);
 };
 
 let typing = null; // the goal being typed: { row, text, fresh }; fresh: the next digit replaces the text
@@ -70,6 +71,7 @@ function stopTyping(keep) {
 function onKey(event) {
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (event.type === "keyup" || event.type === "keypress") return;
     if (event.key === "Enter" || event.key === "Tab") return stopTyping(true);
     if (event.key === "Escape") return stopTyping(false);
     if (event.key === "Backspace") typing.text = typing.fresh ? "" : typing.text.slice(0, -1);

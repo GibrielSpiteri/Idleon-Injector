@@ -383,7 +383,7 @@ export function blocker() {
 const farmer = {
     canGrow(crop) {
         const seed = seedOf(crop);
-        return seed >= 0 && seed !== MEDAL && plantable(seed) && usedPlots().length > 0;
+        return has(crop) && seed >= 0 && seed !== MEDAL && plantable(seed) && !blocker();
     },
     on(crop) {
         const used = usedPlots();
@@ -394,10 +394,11 @@ const farmer = {
 };
 
 export function runFarming() {
+    // Select the market crop before the first plot can be replanted for the normal final crop.
     try {
-        farmAll();
-    } finally {
         buyExotic(farmer);
+    } finally {
+        farmAll();
     }
 }
 
@@ -476,8 +477,9 @@ export function farmingStatus() {
     if (reason) return reason;
     const need = notate(goal());
     const below = [...targets().values()].reduce((sum, ids) => sum + ids.length, 0);
+    const market = exoticCrop();
+    if (market !== null && (!below || farmer.on(market))) return "Growing a crop for the next Exotic Market buy";
     if (below) return `Growing ${plural(below, "crop")} to ${need}${below === 1 ? "" : " each"}`;
-    if (exoticCrop() !== null) return "Growing a crop for the next Exotic Market buy";
     const done = `Every crop has ${need}`;
     const crop = finalCrop();
     const seed = crop < 0 ? -1 : seedOf(crop);
