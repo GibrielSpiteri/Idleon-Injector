@@ -7,6 +7,7 @@
  * - Sailing (sailing cheats, global shrines, ender captains)
  * - GamingStatType, Divinity, AtomCollider (W5)
  * - Dreamstuff (instant dreams), TalentEnh (plunderous)
+ * - The farm's growth, quicker to work out
  * - FarmingStuffs, Ninja, Windwalker, ArcaneType, RoyalG (W6)
  * - Bubbastuff, Minehead, ResearchStuff, Spelunk, Gallery, SushiStuff (W7)
  * - Companions, CompLV2 (W1 companion bonuses)
@@ -179,4 +180,37 @@ defineHook({ id: "w1.companion", target: () => events(579), method: "_customBloc
 
 defineHook({ id: "w1.companion", target: () => events(579), method: "_customBlock_CompLV2" }, (base, id) =>
     cheatTier(id) === 1 ? 1 : base
+);
+
+// Each second the farm grows ("g"), and each plot rolls for overgrowth once per growth it had: thousands of rolls on fast
+// crops, each working out every farming bonus again, which froze the game for half a second. None of the bonuses change
+// while the farm grows, so each answer is worked out once and kept until it has grown.
+const SAME = {
+    GrowthRate: () => 0,
+    GrowthReq: (plot) => gga.FarmPlot[plot][0], // goes by the seed
+    NextOGchance: (plot) => gga.FarmPlot[plot][5], // and this by the overgrowth
+};
+let answers = null;
+defineHook(
+    // Around: the answers are kept only while the game's method runs.
+    { id: "w6.farmgrowth", early: "scripts.ActorEvents_623", method: "_customEvent_FarmingStuff", around: true },
+    function (callOriginal) {
+        const outer = answers;
+        answers = String(this._TRIGGEREDtext).includes("g") ? new Map() : null;
+        try {
+            return callOriginal();
+        } finally {
+            answers = outer;
+        }
+    }
+);
+defineHook(
+    // Around: a kept answer is given without the game working it out.
+    { id: "w6.farmgrowth", target: () => events(579), method: "_customBlock_FarmingStuffs", around: true },
+    (callOriginal, what, plot) => {
+        if (!answers || !SAME[what]) return callOriginal();
+        const key = `${what} ${SAME[what](plot)}`;
+        if (!answers.has(key)) answers.set(key, callOriginal());
+        return answers.get(key);
+    }
 );
