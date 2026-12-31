@@ -32,13 +32,18 @@
  *   it keeps a standing army (20 attackers and 3 an enemy) and places beyond that only for an enemy past x 600 with
  *   fewer than 3 attackers ahead of it in its lane, or while mana is at 100x the ready card's cost or more: each of
  *   those placements is a Hundredaire stack (unit damage), so that mana is spare.
- * - Bishop (a Gambit) turns scoring around: a unit of yours that reaches the far side costs your base 1 HP. Units that
- *   win their lane walk over unless enemies hold them up, so it only places for an enemy with none of your attackers
- *   ahead of it in its lane (28 px of y), only when that lane holds, from the enemy on, at least as many enemies as
- *   the ready card has units (_GenINFO[115][i][1], up to 8; and 2), and only while your attackers plus the card's
- *   units don't outnumber the enemies. Otherwise the enemy walks in, for the same 1 HP. Guardios (unit type 6:
- *   midfield, 0 damage, never move) aren't attackers. With 25 or more enemies on the field it places as in the other
- *   Gambits: units there are held up fighting rather than walking over.
+ * - Bishop (a Gambit) turns scoring around: a unit of yours that reaches the far side costs your base 1 HP. Until the
+ *   enemies outgrow the regular unit (one hit of theirs kills it), nearly every unit placed ends up walking over, so it
+ *   plays few, and only regular ones: none until an enemy is within 160 px of the base, and any other card up next is
+ *   swapped with a Re-Draw of the hand (the game always plays the leftmost card), while the mana pays for that and the
+ *   card. The first ones are free, then each costs 1.2x more and a bit; once they cost too much, the card is played.
+ *   Bloomies (unit type 3: more mana income, 0 damage, stop near the base) can't walk over: they are played at once.
+ *   After that units die before they get across, so any unit is played, and only for an enemy with none of your
+ *   attackers ahead of it in its lane (28 px of y), only when that lane holds, from the enemy on, at least as many
+ *   enemies as the ready card has units (_GenINFO[115][i][1], up to 8; and 2), and only while your attackers plus the
+ *   card's units don't outnumber the enemies. Otherwise the enemy walks in, for the same 1 HP. Guardios (unit type 6:
+ *   midfield, 0 damage, never move) aren't attackers. With 25 or more enemies on the field it then places as in the
+ *   other Gambits: units there are held up fighting rather than walking over.
  *
  * That is "smart" (cheatConfig.automation.summonPlayPlacement). The other placements, outside Gambit, only pick the row:
  * "board" each row in turn, "top" or "bottom" always that one. The game spawns units by the base wherever the mouse is,
@@ -81,7 +86,10 @@ const GAMBITS = ["King", "Horsey", "Bishop", "Queen", "Castle", "Noob"];
 const HORSEY = 1;
 const BISHOP = 2;
 const LANE = 28; // px of y within which a unit and an enemy share a lane
+const REGULAR = 0; // unit type of the plain unit
+const BLOOMIE = 3; // unit type that raises mana income; it stops near the base and does no damage
 const GUARDIO = 6; // unit type that holds midfield and does no damage
+const BISHOP_NEAR_X = 160; // before enemies outgrow regular units, Bishop only places for one this close to the base
 const BISHOP_LANE_MIN = 2; // enemies in an open lane worth a unit
 const BISHOP_PILE_UP = 25; // enemies on the field at which Bishop places freely
 const GAMBIT_KEEP = 0.5; // share of the base a Gambit bleed keeps
@@ -89,6 +97,7 @@ const GAMBIT_ARMY = 20; // Gambit attackers kept up regardless, plus 3 an enemy
 const GAMBIT_PRESS_X = 600; // a Gambit enemy nearer the base than this is placed against, unless guarded
 const HUNDREDAIRE = 100; // mana over the card's cost for a Hundredaire stack
 const GAMBIT_GUARDS = 3; // attackers ahead of a pressing enemy in its lane that are enough for it
+const RE_DRAW = 24; // SummonUPG index: swaps the whole hand, for mana
 const SEEING_RED = 47; // SummonUPG index: +bonus% unit damage per base HP lost
 
 const screen = () => gga.PixelHelperActor[24].behaviors.getBehavior("ActorEvents_623");
@@ -170,6 +179,21 @@ function rowInTurn(G) {
     return 25 + 29 * (top + (turn % rows)) + 14;
 }
 
+const summoning = (name, index = 0) => Number(events(579)._customBlock_Summoning(name, index, 0));
+const isBishop = ({ mode, modifier }) => mode === GAMBIT && modifier === BISHOP;
+/** Whether one hit of the strongest enemy on the field kills a regular unit. */
+const outgrown = (G) => Math.max(0, ...alive(G[121]).map((enemy) => Number(enemy[2]))) >= summoning("UnitHP", REGULAR);
+
+/** The card up next: the game plays the leftmost one still in the hand (2: played or thrown away). */
+const nextCard = (G) => G[115].slice(0, Number(G[116])).find((card) => Number(card[4]) !== 2);
+
+/** Bishop: whether the card up next is to be swapped: not a regular or Bloomie, too early for it, and the mana is there. */
+function wantsRedraw(G) {
+    const next = nextCard(G);
+    if (!next || [REGULAR, BLOOMIE].includes(Number(next[0])) || !isBishop(rules(G)) || outgrown(G)) return false;
+    return summoning("SummUpgBonus", RE_DRAW) >= 1 && Number(G[117]) >= summoning("RerollCost") + Number(next[2]);
+}
+
 /**
  * Where to hold the mouse this frame, or null to let go. Only while autoplay is on and a fight is running on the
  * battle screen. The y is kept inside the lanes (_GenINFO[144] holds their top and bottom margins), where the game's
@@ -194,19 +218,19 @@ export function holdSpot(s) {
     const ready = G[115].slice(0, Number(G[116])).find((card) => Number(card[4]) === 1); // the card a placement plays
     // Hundredaire: a placement with 100x the card's cost in mana stacks unit damage, so that much is spare.
     const rich = Boolean(ready) && Number(G[117]) >= HUNDREDAIRE * Number(ready[2]);
-    const bishop = mode === GAMBIT && modifier === BISHOP;
+    const bishop = isBishop({ mode, modifier });
     bleeding ??=
         !bishop &&
         cheatConfig.automation?.summonPlayBleed === true &&
         hp > 1 &&
-        events(579)._customBlock_Summoning("SummUpgBonus", SEEING_RED, 0) > 0;
+        summoning("SummUpgBonus", SEEING_RED) > 0;
     const threats = enemies.filter(([x]) => x < DANGER_X).length;
     const floor = mode === GAMBIT ? Math.ceil(Number(G[124]) * GAMBIT_KEEP) : 1;
     if (bleeding && !bledSince) bledSince = Date.now();
     if (bleeding && (hp - threats <= floor || Date.now() - bledSince > BLEED_FOR)) bleeding = false;
 
     const nearestOf = (spots) => spots.reduce((a, b) => (b[0] < a[0] ? b : a));
-    // Bishop: the open enemy (no attacker of yours ahead in its lane) whose lane, from it on, holds the most
+    // Bishop, later on: the open enemy (no attacker of yours ahead in its lane) whose lane, from it on, holds the most
     // enemies, at least the ready card's units (and 2), nearest the base first; null while there is none.
     const meet = () => {
         const size = ready ? Number(ready[1]) : 1;
@@ -241,9 +265,13 @@ export function holdSpot(s) {
     }
 
     if (!enemies.length) return mode === GAMBIT ? null : inLanes(60, (minY + maxY) / 2);
-    if (bishop && enemies.length < BISHOP_PILE_UP) return meet();
-
     const nearest = nearestOf(enemies);
+    if (bishop && !outgrown(G)) {
+        // A Bloomie never gets across, so it needs no enemy to meet: the sooner it stands, the more mana.
+        const due = nearest[0] < BISHOP_NEAR_X || Number(nextCard(G)?.[0]) === BLOOMIE;
+        return due && !wantsRedraw(G) ? inLanes(...nearest) : null;
+    }
+    if (bishop && enemies.length < BISHOP_PILE_UP) return meet();
     // Gambit: card costs climb with the time survived while mana income doesn't, so beyond a standing army it only
     // places for an enemy past the middle that fewer than 3 of your attackers are ahead of, in its lane.
     if (mode === GAMBIT) {
@@ -314,6 +342,7 @@ function battle(s) {
         armed = false;
         return;
     }
+    if (state === 0 && wantsRedraw(s._GenINFO)) withMouse(80, 457, () => s._event_12());
     // The chest takes a click each 0.1 up to 2.8; the reward screen takes one to close.
     if (state > 2 && state < 2.8) withMouse(480, 200, () => s._event_12());
     if (state === 6) {
