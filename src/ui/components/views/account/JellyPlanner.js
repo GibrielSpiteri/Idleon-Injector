@@ -231,7 +231,7 @@ export const JellyPlanner = () => {
                             .map((step) => Step(state, step))
                     ),
                     p(
-                        "Press Steroid right at the start. Once time is out, use Revival Shots on the ringed cores as they die. Work it out again after each operation. The plan doesn't buy new kinds of cell: work it out again if you do."
+                        "Press Steroid right at the start. Once time is out, use Revival Shots on the ringed cores as they die. Work it out again after each operation or when a purchase unlocks a new kind of cell."
                     ),
                 ],
             }),

@@ -1,6 +1,7 @@
 // World 7 > Jelly Operator's planner: the operation it works out against one stepped tick by tick, the layout search,
 // the operations it plans, and the tab itself on the fake game.
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fillGame, jellyAnswers, stateOf } from "./jelly-dish.mjs";
 import { importRepo, loadUi, until } from "./known-bugs/index.mjs";
@@ -17,6 +18,12 @@ const { workOut } = await importRepo("src/ui/components/views/account/JellyPlann
 
 const levelsOf = (state) => Object.fromEntries(state.upgrades.map(({ id, level }) => [id, level]));
 const cell = (state, type, core) => ({ type, core, slots: P.footprint(state, type, core) });
+
+const autoplayPlan = new URL("../src/cheats/helpers/jellyPlan.js", import.meta.url);
+test("the menu and autoplay use the same planner", { skip: !existsSync(autoplayPlan) }, () => {
+    const menuPlan = new URL("../src/ui/components/views/account/jellyPlan.js", import.meta.url);
+    assert.equal(readFileSync(menuPlan, "utf8"), readFileSync(autoplayPlan, "utf8"));
+});
 
 test("a cell stands only on open slots, off the obstruction, and never wraps round the dish", () => {
     const state = stateOf();
