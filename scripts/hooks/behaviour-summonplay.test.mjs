@@ -43,7 +43,8 @@ Object.assign(game.returns, {
     getFont: () => ({ getTextWidth: (text) => text.length * 8 }),
     drawTextOnImage: (bitmap, label) => (bitmap.label = label),
     _customBlock_IsXYmouseWithinBounds: () => (game.hover ? 1 : 0),
-    _customBlock_Summoning: (name, index) => (name === "SummUpgBonus" && index === 47 ? 100 : 0),
+    _customBlock_Summoning: (name, index) =>
+        name === "SummUpgBonus" ? (index === 47 ? 100 : index === 24 ? game.redraw : 0) : (game[name] ?? 0),
 });
 
 // An enemy or unit of the fight: [type, hp, damage, speed, image, x, y, size].
@@ -170,6 +171,48 @@ test("Bishop: only into an open lane that holds at least the card's units, and n
     assert.deepEqual(update(), [600, 100, true], "a Guardio isn't an attacker");
     setFight({ challenge: BISHOP, enemies: [unit(200, 100), unit(700, 250)] });
     assert.deepEqual(update(), idle(), "lone enemies walk in");
+});
+
+test("Bishop: until enemies outgrow the regular unit, only regular ones, for an enemy near the base, and Bloomies", () => {
+    // A regular unit has 5 HP; an enemy's hit takes 1 until it has crept up. The hand can be swapped for 20 mana.
+    Object.assign(game, { UnitHP: 5, RerollCost: 20, redraw: 1 });
+    const far = many(4, 600, 100, 20);
+    const near = [unit(150, 100), ...far];
+    const [REGULAR, BLOOMIE, VRUMBI] = [0, 3, 4];
+    const fight = (type, { enemies = near, mana = 30 } = {}) => {
+        setFight({ challenge: BISHOP, enemies, mana });
+        ui._GenINFO[115] = [
+            [REGULAR, 1, 10, 0, 2, 2, 0], // played: still falling, not what comes next
+            [type, 1, 10, 0, 1, 1, 1],
+        ];
+        ui._GenINFO[116] = 2;
+        autoplay.runSummoningAutoplay();
+        return [update()[2], clicks];
+    };
+    const swapped = [["click", 80, 457]];
+    assert.deepEqual(fight(REGULAR), [true, []], "a regular one is played");
+    assert.deepEqual(fight(REGULAR, { enemies: far }), [false, []], "not for enemies far off");
+    assert.deepEqual(fight(BLOOMIE, { enemies: far }), [true, []], "a Bloomie is played at once: it never gets across");
+    assert.deepEqual(fight(VRUMBI), [false, swapped], "any other is swapped, not played");
+    assert.deepEqual(
+        fight(VRUMBI, { mana: 29 }),
+        [true, []],
+        "played when the mana doesn't pay for the swap and a card"
+    );
+    game.redraw = 0;
+    assert.deepEqual(fight(VRUMBI), [true, []], "or without the Re-Draw upgrade");
+    game.redraw = 1;
+    const strong = far.map((enemy) => enemy.with(2, 5));
+    assert.deepEqual(
+        fight(VRUMBI, { enemies: strong }),
+        [true, []],
+        "one hit kills a regular unit: any card is played"
+    );
+    setFight({ challenge: KING, enemies: near, mana: 30 });
+    ui._GenINFO[115][0][0] = VRUMBI;
+    autoplay.runSummoningAutoplay();
+    assert.deepEqual([update()[2], clicks], [true, []], "the other Gambits play every card");
+    for (const key of ["UnitHP", "RerollCost", "redraw"]) delete game[key];
 });
 
 test("bleeding places along the top edge until half the Gambit base is left, or 60 s pass", (t) => {
