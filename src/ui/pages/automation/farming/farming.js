@@ -81,9 +81,14 @@ const FarmingAutomationTab = () => {
             return `This week's buys are done. Growing ${cropName(next.crop)} for ${name}, on offer next week`;
         }
         const upgrade = normalCase(exotics.get(String(next.id)).val.name);
-        return `Growing ${cropName(next.crop)} for ${upgrade}: +${heldText(next.levels)} levels now, ${due}`;
+        const gain = next.levels > 0 ? `+${heldText(next.levels)} levels now` : "waiting for a harvest";
+        return `Growing ${cropName(next.crop)} for ${upgrade}: ${gain}, ${due}`;
     };
     const exoticBody = div(
+        p(
+            { class: "press-switch__note" },
+            "Farming grows crops for the upgrades you switch on. A paid buy uses all of that crop."
+        ),
         p({ class: "press-switch__note", hidden: () => !exoticShut.val }, () => exoticShut.val),
         p({ class: "press-switch__note", hidden: () => !stats.val?.next }, () => nextBuyText(stats.val?.next)),
         ...["On offer this week", "Coming back, the soonest first"].map((title, i) =>
@@ -169,6 +174,9 @@ const FarmingAutomationTab = () => {
                 crops.val = cropsOf(read);
             }
             rows.forEach((row, i) => setIfChanged(getOrCreateState(plots, i + 1, row), row));
+            // Publishing the plan immediately renders its upgrade name, even on the first read.
+            for (const upgrade of exotic?.upgrades ?? [])
+                setIfChanged(getOrCreateState(exotics, String(upgrade.id), upgrade), upgrade);
             setIfChanged(stats, {
                 ...rest,
                 buys: exotic ? exotic.allowed - exotic.used : null,
@@ -197,7 +205,6 @@ const FarmingAutomationTab = () => {
                 (a, b) => (a.weeks ?? Infinity) - (b.weeks ?? Infinity) || a.id - b.id
             );
             await page.ready(market.map(({ crop }) => `crop:${crop}`));
-            for (const upgrade of market) setIfChanged(getOrCreateState(exotics, String(upgrade.id), upgrade), upgrade);
             exoticGrids.forEach((group, i) =>
                 group.show(market.filter(({ offered }) => offered === (i === 0)).map(exoticThing))
             );
@@ -221,7 +228,11 @@ const FarmingAutomationTab = () => {
         },
     });
     const { afterSave } = tab;
-    const picksExotic = createAutomationPicks("farmingExotic", { entry: tab.entries[0], afterSave });
+    const picksExotic = createAutomationPicks("farmingExotic", {
+        entry: tab.entries[0],
+        afterSave,
+        editedInGame: true,
+    });
     const upgrades = pickThings({ picks: picksExotic, tab });
     // When an upgrade is next on offer: its date, with the year where that is another one, or its month there on a tile.
     const nextAt = ({ weeks }, onTile) => {
@@ -246,7 +257,8 @@ const FarmingAutomationTab = () => {
             name: normalCase(name),
             picture: `crop:${crop}`,
             level: () => state.val.level,
-            offNote: () => (state.val.weeks === null ? "Off" : `Next ${nextAt(state.val, true)}`),
+            offNote: () =>
+                state.val.offered ? "On offer" : state.val.weeks === null ? "Off" : `Next ${nextAt(state.val, true)}`,
             bonus: () => cleanName(state.val.bonus),
             facts: [
                 () => `Level ${state.val.level.toLocaleString("en-US")}`,
@@ -425,6 +437,10 @@ export default definePage({
     id: "automation.farming",
     world: "automation",
     system: "Farming",
+    tabs: [
+        { id: "plots", label: "Plots" },
+        { id: "exotic", label: "Exotic Market" },
+    ],
     description: "Crops harvested and planted by themselves up to your GMO goal, then the crop you pick on every plot.",
     keywords: [
         "Farm",
