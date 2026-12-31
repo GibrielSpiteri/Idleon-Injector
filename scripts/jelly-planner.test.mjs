@@ -116,6 +116,33 @@ test("the plan wins at once when it can, buying only what the win needs", async 
     assert.ok(spent <= state.blood);
 });
 
+test("early shelf: budget for every prerequisite and buy them before the damage upgrade", async () => {
+    const state = stateOf({ blood: 135, hp: 1e15 });
+    const template = state.upgrades.find(({ id }) => id === 18);
+    state.upgrades = [0, 23, 39, 1, 18].map((id, i) => ({
+        ...template,
+        id,
+        level: i === 0 ? 1 : 0,
+        cost: [0, 10, 15, 10, 100][i],
+        max: 1,
+    }));
+    const buys = async () => (await P.planOperations(state, P.cellsOf(state), { most: 0 })).steps[0].buy;
+    const lines = await buys();
+    assert.deepEqual(
+        lines.map(({ id }) => id),
+        [23, 39, 1, 18]
+    );
+    assert.equal(
+        lines.reduce((sum, line) => sum + line.cost, 0),
+        state.blood
+    );
+    state.blood--;
+    assert.deepEqual(await buys(), [], "no partial shopping trip");
+    state.blood++;
+    state.upgrades[2].open = false;
+    assert.deepEqual(await buys(), [], "research level too low for a prerequisite");
+});
+
 test("a stronger obstruction takes earning first, never spends more than it has, and counts the days", async () => {
     const state = stateOf({ bloodPerDamage: 0.02 });
     const cells = P.cellsOf(state);
